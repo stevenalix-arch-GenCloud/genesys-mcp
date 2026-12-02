@@ -282,6 +282,18 @@ export function designInboundCallFlow(spec) {
       'Generate Architect actions and Archy YAML.',
   };
 
+   const stepPlan = planInboundCallSteps(spec);
+
+  if (!stepPlan.valid) {
+    return {
+      valid: false,
+      errors: stepPlan.errors,
+    };
+  }
+
+  design.orderedSteps = stepPlan.steps;
+  design.stepCount = stepPlan.stepCount;
+
   return {
     valid: true,
     design,
