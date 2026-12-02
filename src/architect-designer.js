@@ -238,3 +238,101 @@ export function designInboundCallFlow(spec) {
     design,
   };
 }
+
+// ------------------------------------------------------------
+// Architect component classification
+// ------------------------------------------------------------
+//
+// Determines whether a requested flow component should be
+// designed as a Task, Menu, or Common Module.
+//
+// This is design guidance only.
+// It does not generate Archy YAML yet.
+// ------------------------------------------------------------
+
+export function classifyArchitectComponent(component) {
+
+  if (
+    !component ||
+    typeof component !== 'object' ||
+    Array.isArray(component)
+  ) {
+    return {
+      valid: false,
+      error: 'Component must be an object.',
+    };
+  }
+
+  const name = String(
+    component.name || ''
+  ).trim();
+
+  if (!name) {
+    return {
+      valid: false,
+      error: 'Component name is required.',
+    };
+  }
+
+  const type = String(
+    component.type || ''
+  ).trim().toLowerCase();
+
+  const hasChoices =
+    Array.isArray(component.choices) &&
+    component.choices.length > 0;
+
+  const isReusable =
+    component.reusable === true;
+
+  const hasBusinessLogic =
+    component.has_business_logic === true;
+
+  const requiresDataAction =
+    component.requires_data_action === true;
+
+  let recommendedType = 'task';
+  let reason = '';
+
+  // Reusable logic shared across flows
+  if (isReusable) {
+    recommendedType = 'common_module';
+
+    reason =
+      'This component contains reusable logic that may be shared across multiple flows.';
+  }
+
+  // Customer navigation
+  else if (
+    hasChoices &&
+    !hasBusinessLogic &&
+    !requiresDataAction
+  ) {
+    recommendedType = 'menu';
+
+    reason =
+      'This component presents navigation choices without requiring complex processing.';
+  }
+
+  // Business processing
+  else {
+    recommendedType = 'task';
+
+    reason =
+      'This component performs processing, decisions, data actions, or routing logic.';
+  }
+
+  // Menus are primarily a voice-flow construct.
+  // Digital and workflow designs will use media-appropriate
+  // actions rather than blindly generating voice menus.
+
+  return {
+    valid: true,
+    name,
+    requestedType: type || null,
+    recommendedType,
+    reason,
+    requiresDataAction,
+    reusable: isReusable,
+  };
+}
