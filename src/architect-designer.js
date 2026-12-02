@@ -134,3 +134,107 @@ export function validateArchitectDesign(spec) {
     errors,
   };
 }
+
+// ------------------------------------------------------------
+// Inbound call flow design planner
+// ------------------------------------------------------------
+
+export function designInboundCallFlow(spec) {
+
+  const validation =
+    validateArchitectDesign(spec);
+
+  if (!validation.valid) {
+    return {
+      valid: false,
+      errors: validation.errors,
+    };
+  }
+
+  if (spec.flow_type !== 'inboundcall') {
+    return {
+      valid: false,
+      errors: [
+        'This designer currently supports inboundcall only.',
+      ],
+    };
+  }
+
+  const design = {
+    name: spec.name,
+    flowType: 'inboundcall',
+
+    published: false,
+
+    structure: {
+      startup: {
+        name: 'Start',
+        actions: [
+          'Initialize flow variables',
+          'Log flow entry',
+          'Set participant data',
+        ],
+      },
+
+      tasks: [
+        {
+          name: 'Initialize Interaction',
+          purpose: 'Prepare variables and tracking',
+        },
+        {
+          name: 'Evaluate Business Hours',
+          purpose: 'Determine open or closed routing',
+        },
+        {
+          name: 'Handle Customer Request',
+          purpose: 'Process the selected service',
+        },
+        {
+          name: 'Transfer to Queue',
+          purpose: 'Route to the correct destination',
+        },
+        {
+          name: 'Handle Error',
+          purpose: 'Recover from unexpected failures',
+        },
+      ],
+
+      menus: [
+        {
+          name: 'Main Menu',
+          purpose: 'Present customer routing options',
+          bargeIn: true,
+        },
+      ],
+    },
+
+    instrumentation: {
+      logging: DESIGN_DEFAULTS.logging,
+
+      participantData:
+        DESIGN_DEFAULTS.participantData,
+
+      flowOutcomes:
+        DESIGN_DEFAULTS.flowOutcomes,
+
+      flowMilestones:
+        DESIGN_DEFAULTS.flowMilestones,
+    },
+
+    dependencies: {
+      queues: [],
+      schedules: [],
+      commonModules: [],
+      outcomes: [],
+      milestones: [],
+    },
+
+    nextStep:
+      'Generate Architect actions and Archy YAML.',
+  };
+
+  return {
+    valid: true,
+    design,
+  };
+}
