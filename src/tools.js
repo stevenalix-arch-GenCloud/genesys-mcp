@@ -7767,6 +7767,74 @@ const currentMemberIds = new Set(
       };
     },
   },
+    {
+    name: 'list_flow_milestones',
+    description: 'List existing Genesys Cloud Architect Flow Milestones. Returns milestone names, IDs, descriptions, and divisions. Supports optional filtering by milestone name.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name_filter: {
+          type: 'string',
+          description: 'Optional milestone name filter. Case-insensitive partial matching.',
+        },
+      },
+      additionalProperties: false,
+    },
+
+    handler: async (gc, a) => {
+      const result = await gc.listAll(
+        '/api/v2/flows/milestones'
+      );
+
+      let milestones = Array.isArray(
+        result.entities
+      )
+        ? result.entities
+        : [];
+
+      if (
+        a.name_filter &&
+        String(a.name_filter).trim()
+      ) {
+        const filter = String(
+          a.name_filter
+        )
+          .trim()
+          .toLowerCase();
+
+        milestones = milestones.filter(
+          (milestone) =>
+            String(milestone.name || '')
+              .toLowerCase()
+              .includes(filter)
+        );
+      }
+
+      return {
+        total: milestones.length,
+        truncated: result.truncated || false,
+        milestones: milestones.map(
+          (milestone) => ({
+            id: milestone.id,
+            name: milestone.name,
+            description:
+              milestone.description || null,
+            divisionId:
+              milestone.division?.id ||
+              milestone.divisionId ||
+              null,
+            divisionName:
+              milestone.division?.name ||
+              null,
+            dateCreated:
+              milestone.dateCreated || null,
+            dateModified:
+              milestone.dateModified || null,
+          })
+        ),
+      };
+    },
+  },
   // ----- schedules & hours -----
   {
     name: 'list_schedules',
@@ -8596,7 +8664,7 @@ export const TOOL_GROUPS = [
   { name: 'Groups', icon: '👨‍👩‍👧‍👦', tools: ['update_group_users'] },
   { name: 'Schedules & Hours', icon: '🕐', tools: ['list_schedules', 'create_schedule', 'create_schedule_group'] },
   { name: 'Outbound (Campaigns & Cadences)', icon: '📤', tools: ['list_contact_lists', 'get_contact_list', 'create_contact_list', 'add_contacts', 'create_attempt_limits', 'create_callable_time_set', 'create_dnc_list', 'list_campaigns', 'get_campaign', 'create_campaign', 'create_campaign_sequence', 'list_outbound_assets', 'render_cadence'] },
-  { name: 'Flow Analytics & Instrumentation', icon: '📈', tools: ['list_flow_outcomes', 'create_flow_outcome']},
+  { name: 'Flow Analytics & Instrumentation', icon: '📈', tools: ['list_flow_outcomes', 'create_flow_outcome', 'list_flow_milestones' ]},
   { name: 'Flows (Architect)', icon: '🌳', tools: ['list_flows', 'get_flow', 'get_flow_configuration', 'list_prompts', 'render_flow', 'export_flow', 'get_bot_flow_intents'] },
   { name: 'Flow Builder', icon: '🏗️', tools: ['build_flow', 'publish_flow', 'get_flow_job', 'unlock_flow'] },
   AVA_TOOL_GROUP,
