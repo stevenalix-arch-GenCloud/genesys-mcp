@@ -9,6 +9,7 @@
 
 import { GenesysClient, GenesysError, REGIONS, pathId } from './genesys.js';
 import { ABOUT } from './about.js';
+import { testInboundCallDesigner } from './architect-designer.js';
 import { validateFlowSpec, specToArchyYaml, specToMermaid, configToMermaid, FLOW_ACTIONS } from './flows.js';
 import { composeAttemptLimits, composeCallableTimeSet, composeContactList, cadenceToMermaid, DIALING_MODES } from './outbound.js';
 import { AVA_TOOLS, AVA_WRITE_TOOLS, AVA_TOOL_GROUP } from './ava-tools.js';
@@ -77,6 +78,85 @@ function conversationIdFromInput(value) {
 // ---------- tools ----------
 
 export const TOOLS = [
+   {
+    name: 'test_architect_designer',
+    description: 'Run a read-only test of the Genesys Cloud inbound-call flow designer. Validates component classification, ordered steps, logging, participant data, outcomes, and milestones. Does not create or publish a flow.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    genesys: false,
+
+    handler: () => {
+      const result = testInboundCallDesigner();
+
+      if (!result.valid) {
+        return {
+          passed: false,
+          errors: result.errors || [],
+        };
+      }
+
+      const design = result.design || {};
+      const components =
+        design.structure?.requestedComponents || {};
+
+      const tasks = components.tasks || [];
+      const menus = components.menus || [];
+      const commonModules =
+        components.commonModules || [];
+
+      const steps = design.orderedSteps || [];
+
+      const checks = {
+        validDesign: result.valid === true,
+        menuCount: menus.length === 1,
+        taskCount: tasks.length === 1,
+        commonModuleCount: commonModules.length === 1,
+        orderedStepCount: steps.length === 5,
+
+        loggingPresent: steps.some(
+          (step) =>
+            step.actions?.some(
+              (action) => action.type === 'log'
+            )
+        ),
+
+        participantDataPresent: steps.some(
+          (step) =>
+            step.actions?.some(
+              (action) =>
+                action.type === 'set_participant_data'
+            )
+        ),
+
+        outcomePresent: steps.some(
+          (step) =>
+            step.actions?.some(
+              (action) =>
+                action.type === 'initialize_flow_outcome'
+            )
+        ),
+
+        milestonePresent: steps.some(
+          (step) =>
+            step.actions?.some(
+              (action) =>
+                action.type === 'add_flow_milestone'
+            )
+        ),
+      };
+
+      return {
+        passed: Object.values(checks).every(Boolean),
+        checks,
+        design,
+        note:
+          'Read-only test. No Genesys Cloud flow was created or published.',
+      };
+    },
+  },
   {
     name: 'about',
     description: 'Who operates this server, why it exists, and the ground rules. Call this when you need context about the operator or how to behave.',
@@ -8762,7 +8842,7 @@ export const TOOL_GROUPS = [
   { name: 'Outbound (Campaigns & Cadences)', icon: '📤', tools: ['list_contact_lists', 'get_contact_list', 'create_contact_list', 'add_contacts', 'create_attempt_limits', 'create_callable_time_set', 'create_dnc_list', 'list_campaigns', 'get_campaign', 'create_campaign', 'create_campaign_sequence', 'list_outbound_assets', 'render_cadence'] },
   { name: 'Flow Analytics & Instrumentation', icon: '📈', tools: ['list_flow_outcomes', 'create_flow_outcome', 'list_flow_milestones', 'create_flow_milestone' ]},
   { name: 'Flows (Architect)', icon: '🌳', tools: ['list_flows', 'get_flow', 'get_flow_configuration', 'list_prompts', 'render_flow', 'export_flow', 'get_bot_flow_intents' ] },
-  { name: 'Flow Builder', icon: '🏗️', tools: ['build_flow', 'publish_flow', 'get_flow_job', 'unlock_flow' ] },
+  { name: 'Flow Builder', icon: '🏗️', tools: ['build_flow', 'publish_flow', 'get_flow_job', 'unlock_flow', 'test_architect_designer'] },
   AVA_TOOL_GROUP,
   { name: 'Power', icon: '⚡', tools: ['genesys_api_call'] },
 ];
