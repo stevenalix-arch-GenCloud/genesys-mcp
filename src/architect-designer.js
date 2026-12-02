@@ -159,14 +159,63 @@ export function designInboundCallFlow(spec) {
       ],
     };
   }
+  // Classify the components requested for this flow.
 
+  const requestedComponents =
+    Array.isArray(spec.components)
+      ? spec.components
+      : [];
+
+  const classifiedComponents =
+    requestedComponents.map(
+      (component) =>
+        classifyArchitectComponent(component)
+    );
+
+  const invalidComponents =
+    classifiedComponents.filter(
+      (component) => !component.valid
+    );
+
+  if (invalidComponents.length) {
+    return {
+      valid: false,
+      errors: invalidComponents.map(
+        (component) => component.error
+      ),
+    };
+  }
+
+  const requestedTasks =
+    classifiedComponents.filter(
+      (component) =>
+        component.recommendedType === 'task'
+    );
+
+  const requestedMenus =
+    classifiedComponents.filter(
+      (component) =>
+        component.recommendedType === 'menu'
+    );
+
+  const requestedCommonModules =
+    classifiedComponents.filter(
+      (component) =>
+        component.recommendedType === 'common_module'
+    );
   const design = {
     name: spec.name,
     flowType: 'inboundcall',
 
     published: false,
 
-    structure: {
+        structure: {
+      requestedComponents: {
+        tasks: requestedTasks,
+        menus: requestedMenus,
+        commonModules: requestedCommonModules,
+      },
+
       startup: {
         name: 'Start',
         actions: [
