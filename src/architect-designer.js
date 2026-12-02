@@ -566,3 +566,33 @@ export function planInboundCallSteps(spec) {
       'This is a design plan only. No Genesys Cloud flow has been created or published.',
   };
 }
+
+// ------------------------------------------------------------
+// Test the inbound call designer
+// ------------------------------------------------------------
+
+export function testInboundCallDesigner() {
+  const spec = {
+    name: 'MCP Test Member Services',
+    flow_type: 'inboundcall',
+    components: [
+      {
+        name: 'Main Menu',
+        choices: ['Billing', 'Claims'],
+      },
+      {
+        name: 'Authenticate Member',
+        has_business_logic: true,
+        outcome: 'MemberAuthentication',
+        milestone: 'AuthenticationStarted',
+      },
+      {
+        name: 'Customer Lookup',
+        requires_data_action: true,
+        reusable: true,
+      },
+    ],
+  };
+
+  return designInboundCallFlow(spec);
+}
