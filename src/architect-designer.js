@@ -336,3 +336,49 @@ export function classifyArchitectComponent(component) {
     reusable: isReusable,
   };
 }
+
+  // ----------------------------------------------------------
+  // Classify requested flow components
+  // ----------------------------------------------------------
+
+  const requestedComponents =
+    Array.isArray(spec.components)
+      ? spec.components
+      : [];
+
+  const classifiedComponents =
+    requestedComponents.map((component) => {
+      return classifyArchitectComponent(component);
+    });
+
+  const invalidComponents =
+    classifiedComponents.filter(
+      (component) => !component.valid
+    );
+
+  if (invalidComponents.length) {
+    return {
+      valid: false,
+      errors: invalidComponents.map(
+        (component) => component.error
+      ),
+    };
+  }
+
+  const requestedTasks =
+    classifiedComponents.filter(
+      (component) =>
+        component.recommendedType === 'task'
+    );
+
+  const requestedMenus =
+    classifiedComponents.filter(
+      (component) =>
+        component.recommendedType === 'menu'
+    );
+
+  const requestedCommonModules =
+    classifiedComponents.filter(
+      (component) =>
+        component.recommendedType === 'common_module'
+    );
