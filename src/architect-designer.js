@@ -384,4 +384,173 @@ export function classifyArchitectComponent(component) {
     requiresDataAction,
     reusable: isReusable,
   };
+  
+}
+// ------------------------------------------------------------
+// Inbound call ordered step planner
+// ------------------------------------------------------------
+//
+// Creates an ordered design plan with instrumentation.
+// This does not generate executable Archy YAML.
+// ------------------------------------------------------------
+
+export function planInboundCallSteps(spec) {
+
+  const validation = validateArchitectDesign(spec);
+
+  if (!validation.valid) {
+    return {
+      valid: false,
+      errors: validation.errors,
+    };
+  }
+
+  if (spec.flow_type !== 'inboundcall') {
+    return {
+      valid: false,
+      errors: [
+        'This planner currently supports inboundcall only.',
+      ],
+    };
+  }
+
+  const components = Array.isArray(spec.components)
+    ? spec.components
+    : [];
+
+  const steps = [];
+
+  function addStep(type, name, actions = []) {
+    steps.push({
+      sequence: steps.length + 1,
+      type,
+      name,
+      actions,
+    });
+  }
+
+  // Start of interaction
+  addStep('startup', 'Initialize Interaction', [
+    {
+      type: 'log',
+      message: 'FLOW_START',
+    },
+    {
+      type: 'set_participant_data',
+      attributes: {
+        'MCP.FlowName': spec.name,
+        'MCP.LastStep': 'FlowStart',
+      },
+    },
+    {
+      type: 'append_participant_data',
+      attribute: 'MCP.JourneyPath',
+      value: 'FlowStart',
+    },
+  ]);
+
+  // Process customer-requested components in order
+  for (const component of components) {
+
+    const classification =
+      classifyArchitectComponent(component);
+
+    if (!classification.valid) {
+      return {
+        valid: false,
+        errors: [classification.error],
+      };
+    }
+
+    const name = classification.name;
+    const type = classification.recommendedType;
+
+    const actions = [
+      {
+        type: 'log',
+        message: `ENTER:${name}`,
+      },
+      {
+        type: 'set_participant_data',
+        attributes: {
+          'MCP.LastStep': name,
+        },
+      },
+      {
+        type: 'append_participant_data',
+        attribute: 'MCP.JourneyPath',
+        value: name,
+      },
+    ];
+
+    if (component.outcome) {
+      actions.push({
+        type: 'initialize_flow_outcome',
+        outcome: component.outcome,
+      });
+    }
+
+    if (component.milestone) {
+      actions.push({
+        type: 'add_flow_milestone',
+        milestone: component.milestone,
+        outcome: component.outcome || null,
+      });
+    }
+
+    if (type === 'menu') {
+      actions.push({
+        type: 'menu',
+        choices: component.choices || [],
+        bargeIn: component.barge_in !== false,
+      });
+    }
+
+    if (type === 'task') {
+      actions.push({
+        type: 'task',
+        requiresDataAction:
+          classification.requiresDataAction,
+      });
+    }
+
+    if (type === 'common_module') {
+      actions.push({
+        type: 'common_module_reference',
+        moduleName: name,
+      });
+    }
+
+    addStep(type, name, actions);
+  }
+
+  // End of interaction
+  addStep('end', 'Complete Interaction', [
+    {
+      type: 'log',
+      message: 'FLOW_END',
+    },
+    {
+      type: 'set_participant_data',
+      attributes: {
+        'MCP.LastStep': 'FlowEnd',
+      },
+    },
+    {
+      type: 'append_participant_data',
+      attribute: 'MCP.JourneyPath',
+      value: 'FlowEnd',
+    },
+  ]);
+
+  return {
+    valid: true,
+    flowName: spec.name,
+    flowType: 'inboundcall',
+    steps,
+    stepCount: steps.length,
+    published: false,
+    note:
+      'This is a design plan only. No Genesys Cloud flow has been created or published.',
+  };
 }
