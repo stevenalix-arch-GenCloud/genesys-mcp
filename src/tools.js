@@ -7835,6 +7835,102 @@ const currentMemberIds = new Set(
       };
     },
   },
+    {
+    name: 'create_flow_milestone',
+    description: 'Create a reusable Genesys Cloud Architect Flow Milestone. Milestones track checkpoints reached during flow execution. If a milestone with the same name already exists, return it without creating a duplicate.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: {
+          type: 'string',
+          description: 'Flow milestone name',
+        },
+        description: {
+          type: 'string',
+          description: 'Optional description',
+        },
+        division: {
+          type: 'string',
+          description: 'Optional division name or ID',
+        },
+      },
+      required: ['name'],
+      additionalProperties: false,
+    },
+
+    handler: async (gc, a) => {
+      const name = String(a.name || '').trim();
+
+      if (!name) {
+        throw new GenesysError(
+          'name is required.',
+          400
+        );
+      }
+
+      const existingResult = await gc.listAll(
+        '/api/v2/flows/milestones'
+      );
+
+      const existing = (
+        existingResult.entities || []
+      ).find(
+        (milestone) =>
+          String(milestone.name || '')
+            .trim()
+            .toLowerCase() === name.toLowerCase()
+      );
+
+      if (existing) {
+        return {
+          created: false,
+          existing: true,
+          id: existing.id,
+          name: existing.name,
+          description: existing.description || null,
+          note: 'Milestone already exists. No duplicate created.',
+        };
+      }
+
+      const body = { name };
+
+      if (a.description) {
+        body.description = String(
+          a.description
+        ).trim();
+      }
+
+      if (a.division) {
+        const division = await resolveOne(
+          gc,
+          'division',
+          '/api/v2/authorization/divisions',
+          a.division
+        );
+
+        body.division = {
+          id: division.id,
+        };
+      }
+
+      const milestone = await gc.post(
+        '/api/v2/flows/milestones',
+        body
+      );
+
+      return {
+        created: true,
+        existing: false,
+        id: milestone.id,
+        name: milestone.name || name,
+        description:
+          milestone.description ||
+          body.description ||
+          null,
+        note: 'Flow milestone created successfully.',
+      };
+    },
+  },
   // ----- schedules & hours -----
   {
     name: 'list_schedules',
@@ -8646,7 +8742,7 @@ export async function callTool(cfg, name, args = {}) {
 export const WRITE_TOOLS = new Set([
   'create_queue', 'create_user', 'update_queue_members', 'create_wrapup_code', 'create_skill', 'assign_user_skill', 'remove_user_skill', 'set_user_direct_routing_tag', 'update_user_contact_options',
   'create_schedule', 'create_schedule_group', 'create_customer_survey_form', 'update_group_users', 'create_quality_evaluation_form', 'create_mock_data_action', 'replace_mock_responses',
-  'create_contact_list', 'add_contacts', 'create_attempt_limits', 'create_flow_outcome', 'list_flow_outcomes',
+  'create_contact_list', 'add_contacts', 'create_attempt_limits', 'create_flow_outcome', 'list_flow_outcomes', 'create_flow_milestone',
   'create_callable_time_set', 'create_dnc_list', 'create_campaign',
   'create_campaign_sequence',
   'publish_flow', 'unlock_flow', 'genesys_api_call',
@@ -8654,19 +8750,19 @@ export const WRITE_TOOLS = new Set([
 ]);
 
 export const TOOL_GROUPS = [
-  { name: 'Org & Connection', icon: '🔌', tools: ['about', 'check_connection', 'list_divisions', 'list_did_pools'] },
+  { name: 'Org & Connection', icon: '🔌', tools: ['about', 'check_connection', 'list_divisions', 'list_did_pools' ] },
   { name: 'Mock Data Actions', icon: '🧪', tools: ['create_mock_data_action', 'replace_mock_responses' ] },
   { name: 'Quality Management', icon: '📊', tools: ['list_quality_evaluations', 'get_quality_evaluation', 'get_quality_evaluation_form', 'get_quality_question_scores', 'get_quality_conversation', 'create_quality_evaluation_form',] },
   { name: 'Customer Surveys', icon: '📝', tools: ['list_quality_surveys', 'find_quality_survey_responses', 'get_quality_survey', 'get_quality_survey_form', 'get_quality_survey_question_scores', 'create_customer_survey_form',] },
   { name: 'Conversations & Interaction Details', icon: '🔎', tools: ['search_conversations_by_attribute', 'get_conversation_details', 'trace_interaction', 'find_repeat_contacts' ] },
-  { name: 'Queues & Routing', icon: '📞', tools: ['list_queues', 'get_queue', 'create_queue', 'list_queue_members', 'update_queue_members', 'list_wrapup_codes', 'create_wrapup_code'] },
+  { name: 'Queues & Routing', icon: '📞', tools: ['list_queues', 'get_queue', 'create_queue', 'list_queue_members', 'update_queue_members', 'list_wrapup_codes', 'create_wrapup_code' ] },
   { name: 'Users & Skills', icon: '👥', tools: ['list_users', 'get_user', 'create_user', 'list_skills', 'create_skill', 'assign_user_skill', 'remove_user_skill', 'update_user_contact_options', 'set_user_direct_routing_tag'] },
   { name: 'Groups', icon: '👨‍👩‍👧‍👦', tools: ['update_group_users'] },
-  { name: 'Schedules & Hours', icon: '🕐', tools: ['list_schedules', 'create_schedule', 'create_schedule_group'] },
+  { name: 'Schedules & Hours', icon: '🕐', tools: ['list_schedules', 'create_schedule', 'create_schedule_group' ] },
   { name: 'Outbound (Campaigns & Cadences)', icon: '📤', tools: ['list_contact_lists', 'get_contact_list', 'create_contact_list', 'add_contacts', 'create_attempt_limits', 'create_callable_time_set', 'create_dnc_list', 'list_campaigns', 'get_campaign', 'create_campaign', 'create_campaign_sequence', 'list_outbound_assets', 'render_cadence'] },
-  { name: 'Flow Analytics & Instrumentation', icon: '📈', tools: ['list_flow_outcomes', 'create_flow_outcome', 'list_flow_milestones' ]},
-  { name: 'Flows (Architect)', icon: '🌳', tools: ['list_flows', 'get_flow', 'get_flow_configuration', 'list_prompts', 'render_flow', 'export_flow', 'get_bot_flow_intents'] },
-  { name: 'Flow Builder', icon: '🏗️', tools: ['build_flow', 'publish_flow', 'get_flow_job', 'unlock_flow'] },
+  { name: 'Flow Analytics & Instrumentation', icon: '📈', tools: ['list_flow_outcomes', 'create_flow_outcome', 'list_flow_milestones', 'create_flow_milestone' ]},
+  { name: 'Flows (Architect)', icon: '🌳', tools: ['list_flows', 'get_flow', 'get_flow_configuration', 'list_prompts', 'render_flow', 'export_flow', 'get_bot_flow_intents' ] },
+  { name: 'Flow Builder', icon: '🏗️', tools: ['build_flow', 'publish_flow', 'get_flow_job', 'unlock_flow' ] },
   AVA_TOOL_GROUP,
   { name: 'Power', icon: '⚡', tools: ['genesys_api_call'] },
 ];
