@@ -6516,6 +6516,7 @@ if (conversations.length < pageSize) {
 
       const candidates = new Map();
       const unknownMedia = [];
+      let diagnosticSample = null;
       let pagesProcessed = 0;
       let reportedWaiting = 0;
       let lastPageReached = false;
@@ -6558,7 +6559,15 @@ if (conversations.length < pageSize) {
     body: query,
   }
 );
-
+if (pageNumber === 1) {
+  diagnosticSample = {
+    responseKeys: Object.keys(result || {}),
+    firstGroup:
+      Array.isArray(result?.results)
+        ? result.results[0] || null
+        : null,
+  };
+}
         pagesProcessed++;
 
         const groups = Array.isArray(result.results)
@@ -6739,8 +6748,11 @@ if (conversations.length < pageSize) {
         unknownMediaCount:
           unknownMedia.length,
         unknownMediaSamples:
-          unknownMedia.slice(0, 10),
-        executionReady: false,
+  unknownMedia.slice(0, 10),
+
+diagnostics: diagnosticSample,
+
+executionReady: false,
         note:
           'Read-only discovery preview. No interactions were disconnected. Waiting state, media classification, and queue assignment must be revalidated immediately before any future disconnect operation. Unknown media types and interactions without reliable age information are excluded.',
       };
