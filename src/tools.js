@@ -6321,6 +6321,426 @@ if (conversations.length < pageSize) {
   },
 },
   {
+    name: 'preview_queue_cleanup',
+    description: 'Read-only preview of waiting Genesys Cloud queue interactions before a bulk cleanup. Supports multiple queues and media types including email, callback, voicemail, message, and chat. Discovers conversation IDs automatically. Never disconnects or modifies interactions.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        queues: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 1,
+          description: 'Queue names or IDs to inspect.',
+        },
+        media_types: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: [
+              'email',
+              'callback',
+              'voicemail',
+              'message',
+              'chat'
+            ],
+          },
+          description: 'Media types to include. Defaults to all supported types.',
+        },
+        minimum_age_hours: {
+          type: 'number',
+          description: 'Minimum waiting age in hours. Defaults to 0.',
+        },
+        maximum_interactions: {
+          type: 'number',
+          description: 'Maximum candidates returned, from 1 to 500. Defaults to 100.',
+        },
+      },
+      required: ['queues'],
+      additionalProperties: false,
+    },
+
+    handler: async (gc, a) => {
+      if (
+        !Array.isArray(a.queues) ||
+        !a.queues.length
+      ) {
+        throw new GenesysError(
+          'Provide at least one queue.',
+          400
+        );
+      }
+
+      const requestedMedia =
+        Array.isArray(a.media_types) &&
+        a.media_types.length
+          ? a.media_types
+          : [
+              'email',
+              'callback',
+              'voicemail',
+              'message',
+              'chat'
+            ];
+
+      const allowedMedia = new Set([
+        'email',
+        'callback',
+        'voicemail',
+        'message',
+        'chat'
+      ]);
+
+      if (
+        requestedMedia.some(
+          (media) => !allowedMedia.has(media)
+        )
+      ) {
+        throw new GenesysError(
+          'Unsupported media type.',
+          400
+        );
+      }
+
+      const minimumAgeHours =
+        a.minimum_age_hours === undefined
+          ? 0
+          : Number(a.minimum_age_hours);
+
+      if (
+        !Number.isFinite(minimumAgeHours) ||
+        minimumAgeHours < 0
+      ) {
+        throw new GenesysError(
+          'minimum_age_hours must be a non-negative number.',
+          400
+        );
+      }
+
+      const maximumInteractions =
+        a.maximum_interactions === undefined
+          ? 100
+          : Number(a.maximum_interactions);
+
+      if (
+        !Number.isInteger(maximumInteractions) ||
+        maximumInteractions < 1 ||
+        maximumInteractions > 500
+      ) {
+        throw new GenesysError(
+          'maximum_interactions must be between 1 and 500.',
+          400
+        );
+      }
+
+      const queueRefs = [
+        ...new Set(
+          a.queues.map(
+            (queue) => String(queue).trim()
+          )
+        ),
+      ];
+
+      if (
+        queueRefs.some((queue) => !queue) ||
+        queueRefs.length > 20
+      ) {
+        throw new GenesysError(
+          'Provide between 1 and 20 valid queue names or IDs.',
+          400
+        );
+      }
+
+      const queues = [];
+
+      for (const queueRef of queueRefs) {
+        const queue = await resolveOne(
+          gc,
+          'queue',
+          '/api/v2/routing/queues',
+          queueRef
+        );
+
+        queues.push({
+          id: pathId('queue id', queue.id),
+          name: queue.name || queueRef,
+        });
+      }
+
+      const queueById = new Map(
+        queues.map((queue) => [queue.id, queue])
+      );
+
+      const requestedSet = new Set(requestedMedia);
+      const now = Date.now();
+
+      /*
+       * Genesys callback and voicemail representations
+       * can vary. Do not assume all voice interactions
+       * are callbacks or voicemails.
+       */
+      function classifyMedia(detail) {
+        const raw = String(
+          detail.mediaType ||
+          detail.media ||
+          detail.session?.mediaType ||
+          ''
+        ).toLowerCase();
+
+        if (raw === 'email') return 'email';
+        if (raw === 'message') return 'message';
+        if (raw === 'chat') return 'chat';
+        if (raw === 'callback') return 'callback';
+        if (raw === 'voicemail') return 'voicemail';
+
+        return 'unknown';
+      }
+
+      function getStartTime(detail) {
+        return (
+          detail.startTime ||
+          detail.start ||
+          detail.observationStart ||
+          detail.segmentStart ||
+          detail.startTimestamp ||
+          null
+        );
+      }
+
+      function getConversationId(detail) {
+        return (
+          detail.conversationId ||
+          detail.conversation?.id ||
+          null
+        );
+      }
+
+      const candidates = new Map();
+      const unknownMedia = [];
+      let pagesProcessed = 0;
+      let reportedWaiting = 0;
+      let lastPageReached = false;
+
+      const pageSize = 100;
+      const maxPages = 50;
+
+      for (
+        let pageNumber = 1;
+        pageNumber <= maxPages;
+        pageNumber++
+      ) {
+        const query = {
+          order: 'asc',
+          groupBy: ['queueId'],
+          metrics: [
+            {
+              metric: 'oWaiting',
+              details: true,
+            },
+          ],
+          filter: {
+            type: 'or',
+            predicates: queues.map((queue) => ({
+              dimension: 'queueId',
+              operator: 'matches',
+              value: queue.id,
+            })),
+          },
+        };
+
+        const result = await gc.post(
+          `/api/v2/analytics/conversations/activity/query?pageNumber=${pageNumber}&pageSize=${pageSize}`,
+          query
+        );
+
+        pagesProcessed++;
+
+        const groups = Array.isArray(result.results)
+          ? result.results
+          : [];
+
+        let detailsOnPage = 0;
+
+        for (const group of groups) {
+          const queueId =
+            group.group?.queueId ||
+            group.queueId ||
+            null;
+
+          if (!queueById.has(queueId)) {
+            continue;
+          }
+
+          const metrics = Array.isArray(group.data)
+            ? group.data
+            : [];
+
+          for (const metric of metrics) {
+            if (
+              metric.metric !== 'oWaiting' &&
+              metric.name !== 'oWaiting'
+            ) {
+              continue;
+            }
+
+            if (pageNumber === 1) {
+              reportedWaiting += Number(
+                metric.count || 0
+              );
+            }
+
+            const details =
+              Array.isArray(metric.details)
+                ? metric.details
+                : Array.isArray(metric.observations)
+                  ? metric.observations
+                  : [];
+
+            detailsOnPage += details.length;
+
+            for (const detail of details) {
+              const conversationId =
+                getConversationId(detail);
+
+              if (!conversationId) {
+                continue;
+              }
+
+              const mediaType =
+                classifyMedia(detail);
+
+              if (mediaType === 'unknown') {
+                unknownMedia.push({
+                  conversationId,
+                  queueId,
+                  rawMediaType:
+                    detail.mediaType ||
+                    detail.media ||
+                    null,
+                });
+                continue;
+              }
+
+              if (!requestedSet.has(mediaType)) {
+                continue;
+              }
+
+              const startTime =
+                getStartTime(detail);
+
+              const startMs = startTime
+                ? Date.parse(startTime)
+                : NaN;
+
+              const waitingHours =
+                Number.isFinite(startMs) &&
+                startMs <= now
+                  ? Number(
+                      (
+                        (now - startMs) /
+                        3600000
+                      ).toFixed(2)
+                    )
+                  : null;
+
+              /*
+               * Unknown age is never treated as
+               * satisfying an age threshold.
+               */
+              if (
+                waitingHours === null ||
+                waitingHours < minimumAgeHours
+              ) {
+                continue;
+              }
+
+              const key =
+                `${queueId}:${conversationId}`;
+
+              if (!candidates.has(key)) {
+                candidates.set(key, {
+                  conversationId,
+                  sessionId:
+                    detail.sessionId || null,
+                  queueId,
+                  queueName:
+                    queueById.get(queueId).name,
+                  mediaType,
+                  startTime,
+                  waitingHours,
+                  state: 'waiting_observed',
+                  eligibility:
+                    'requires_live_revalidation',
+                });
+              }
+            }
+          }
+        }
+
+        if (detailsOnPage < pageSize) {
+          lastPageReached = true;
+          break;
+        }
+      }
+
+      const allCandidates = [
+        ...candidates.values(),
+      ].sort(
+        (left, right) =>
+          right.waitingHours -
+          left.waitingHours
+      );
+
+      const selected = allCandidates.slice(
+        0,
+        maximumInteractions
+      );
+
+      const byMediaType = {};
+      const byQueue = {};
+
+      for (const item of selected) {
+        byMediaType[item.mediaType] =
+          (byMediaType[item.mediaType] || 0) + 1;
+
+        byQueue[item.queueName] =
+          (byQueue[item.queueName] || 0) + 1;
+      }
+
+      const truncated =
+        !lastPageReached ||
+        allCandidates.length > maximumInteractions;
+
+      return {
+        previewOnly: true,
+        disconnected: 0,
+        queues,
+        requestedMediaTypes: requestedMedia,
+        minimumAgeHours,
+        maximumInteractions,
+        generatedAt:
+          new Date(now).toISOString(),
+        reportedWaiting,
+        candidatesFound:
+          allCandidates.length,
+        candidatesReturned:
+          selected.length,
+        pagesProcessed,
+        truncated,
+        byMediaType,
+        byQueue,
+        candidates: selected,
+        unknownMediaCount:
+          unknownMedia.length,
+        unknownMediaSamples:
+          unknownMedia.slice(0, 10),
+        executionReady: false,
+        note:
+          'Read-only discovery preview. No interactions were disconnected. Waiting state, media classification, and queue assignment must be revalidated immediately before any future disconnect operation. Unknown media types and interactions without reliable age information are excluded.',
+      };
+    },
+  },
+  
+  {
   name: 'list_queue_members',
   description: 'List the users who are members of a Genesys Cloud routing queue.',
   inputSchema: {
@@ -8839,6 +9259,7 @@ export const TOOL_GROUPS = [
   { name: 'Users & Skills', icon: '👥', tools: ['list_users', 'get_user', 'create_user', 'list_skills', 'create_skill', 'assign_user_skill', 'remove_user_skill', 'update_user_contact_options', 'set_user_direct_routing_tag'] },
   { name: 'Groups', icon: '👨‍👩‍👧‍👦', tools: ['update_group_users'] },
   { name: 'Schedules & Hours', icon: '🕐', tools: ['list_schedules', 'create_schedule', 'create_schedule_group' ] },
+  { name: 'Queue Operations & Cleanup', icon: '🧹', tools: ['preview_queue_cleanup' ] },
   { name: 'Outbound (Campaigns & Cadences)', icon: '📤', tools: ['list_contact_lists', 'get_contact_list', 'create_contact_list', 'add_contacts', 'create_attempt_limits', 'create_callable_time_set', 'create_dnc_list', 'list_campaigns', 'get_campaign', 'create_campaign', 'create_campaign_sequence', 'list_outbound_assets', 'render_cadence'] },
   { name: 'Flow Analytics & Instrumentation', icon: '📈', tools: ['list_flow_outcomes', 'create_flow_outcome', 'list_flow_milestones', 'create_flow_milestone' ]},
   { name: 'Flows (Architect)', icon: '🌳', tools: ['list_flows', 'get_flow', 'get_flow_configuration', 'list_prompts', 'render_flow', 'export_flow', 'get_bot_flow_intents' ] },
