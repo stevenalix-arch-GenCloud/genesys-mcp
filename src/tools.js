@@ -6739,7 +6739,356 @@ if (conversations.length < pageSize) {
       };
     },
   },
-  
+    {
+    name: 'execute_queue_cleanup',
+    description: 'Safely disconnect explicitly selected waiting queue interactions after a cleanup preview. Supports email, message, chat, and callback media. Revalidates each conversation before disconnecting. Excludes live calls, agent-connected conversations, and unverified voicemail. Requires explicit confirmation.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        queue_id: {
+          type: 'string',
+          description: 'Genesys Cloud queue ID.',
+        },
+        conversations: {
+          type: 'array',
+          description: 'Conversation IDs selected from a reviewed cleanup preview.',
+          minItems: 1,
+          maxItems: 25,
+          items: {
+            type: 'string',
+          },
+        },
+        minimum_age_hours: {
+          type: 'number',
+          description: 'Minimum interaction age in hours. Defaults to 0.',
+        },
+        confirm_disconnect: {
+          type: 'boolean',
+          description: 'Must be true after explicit user approval.',
+        },
+        dry_run: {
+          type: 'boolean',
+          description: 'Validate without disconnecting. Defaults to true.',
+        },
+      },
+      required: [
+        'queue_id',
+        'conversations',
+        'confirm_disconnect',
+      ],
+      additionalProperties: false,
+    },
+
+    handler: async (gc, a) => {
+      const queueId = pathId(
+        'queue id',
+        a.queue_id
+      );
+
+      const dryRun = a.dry_run !== false;
+
+      if (a.confirm_disconnect !== true) {
+        throw new GenesysError(
+          'Explicit confirmation is required.',
+          400
+        );
+      }
+
+      const minimumAgeHours =
+        a.minimum_age_hours === undefined
+          ? 0
+          : Number(a.minimum_age_hours);
+
+      if (
+        !Number.isFinite(minimumAgeHours) ||
+        minimumAgeHours < 0
+      ) {
+        throw new GenesysError(
+          'minimum_age_hours must be non-negative.',
+          400
+        );
+      }
+
+      const conversationIds = [
+        ...new Set(
+          a.conversations.map(
+            (id) => pathId(
+              'conversation id',
+              id
+            )
+          )
+        ),
+      ];
+
+      const results = [];
+
+      for (const conversationId of conversationIds) {
+        const item = {
+          conversationId,
+          status: 'skipped',
+          mediaType: null,
+          reason: null,
+        };
+
+        try {
+          /*
+           * Retrieve the live conversation.
+           */
+          const conversation = await gc.get(
+            `/api/v2/conversations/${conversationId}`
+          );
+
+          if (conversation.endTime) {
+            item.reason =
+              'Conversation already ended.';
+            results.push(item);
+            continue;
+          }
+
+          const participants =
+            Array.isArray(conversation.participants)
+              ? conversation.participants
+              : [];
+
+          /*
+           * Exclude interactions with an active agent.
+           */
+          const activeAgent = participants.some(
+            (participant) => {
+              if (
+                String(participant.purpose || '')
+                  .toLowerCase() !== 'agent'
+              ) {
+                return false;
+              }
+
+              const communications = [
+                ...(participant.calls || []),
+                ...(participant.callbacks || []),
+                ...(participant.emails || []),
+                ...(participant.messages || []),
+                ...(participant.chats || []),
+              ];
+
+              return communications.some(
+                (communication) =>
+                  ![
+                    'disconnected',
+                    'terminated',
+                  ].includes(
+                    String(
+                      communication.state || ''
+                    ).toLowerCase()
+                  )
+              );
+            }
+          );
+
+          if (activeAgent) {
+            item.reason =
+              'Agent participant is active.';
+            results.push(item);
+            continue;
+          }
+
+          /*
+           * Confirm an active ACD participant
+           * belongs to the requested queue.
+           */
+          const acdParticipant = participants.find(
+            (participant) =>
+              String(participant.purpose || '')
+                .toLowerCase() === 'acd' &&
+              (
+                participant.queueId === queueId ||
+                participant.conversationRoutingData
+                  ?.queue?.id === queueId
+              ) &&
+              !participant.endTime
+          );
+
+          if (!acdParticipant) {
+            item.reason =
+              'No active ACD participant in the requested queue.';
+            results.push(item);
+            continue;
+          }
+
+          const startedAt = Date.parse(
+            conversation.startTime || ''
+          );
+
+          if (!Number.isFinite(startedAt)) {
+            item.reason =
+              'Conversation start time unavailable.';
+            results.push(item);
+            continue;
+          }
+
+          const ageHours =
+            (Date.now() - startedAt) / 3600000;
+
+          if (ageHours < minimumAgeHours) {
+            item.reason =
+              'Interaction does not meet the minimum age.';
+            results.push(item);
+            continue;
+          }
+
+          /*
+           * Identify the media on the active
+           * queue participant.
+           */
+          const active = (items) =>
+            Array.isArray(items) &&
+            items.some(
+              (entry) =>
+                ![
+                  'disconnected',
+                  'terminated',
+                ].includes(
+                  String(entry.state || '')
+                    .toLowerCase()
+                )
+            );
+
+          let mediaType = null;
+
+          if (active(acdParticipant.emails)) {
+            mediaType = 'email';
+          } else if (active(acdParticipant.messages)) {
+            mediaType = 'message';
+          } else if (active(acdParticipant.chats)) {
+            mediaType = 'chat';
+          } else if (active(acdParticipant.callbacks)) {
+            mediaType = 'callback';
+          }
+
+          item.mediaType = mediaType;
+
+          if (!mediaType) {
+            item.reason =
+              'Unsupported or unverified media type.';
+            results.push(item);
+            continue;
+          }
+
+          /*
+           * A conversation containing a live
+           * voice call must never be disconnected
+           * by this cleanup tool.
+           */
+          const liveCall = participants.some(
+            (participant) =>
+              active(participant.calls)
+          );
+
+          if (liveCall) {
+            item.reason =
+              'Live voice call detected.';
+            results.push(item);
+            continue;
+          }
+
+          if (dryRun) {
+            item.status = 'eligible';
+            item.reason =
+              'Validated successfully. Dry run only.';
+            results.push(item);
+            continue;
+          }
+
+          /*
+           * Channel-specific disconnect.
+           */
+          if (mediaType === 'callback') {
+            const callback = (
+              acdParticipant.callbacks || []
+            ).find(
+              (entry) =>
+                entry.id &&
+                ![
+                  'disconnected',
+                  'terminated',
+                ].includes(
+                  String(entry.state || '')
+                    .toLowerCase()
+                )
+            );
+
+            if (!callback) {
+              item.reason =
+                'Callback ID unavailable.';
+              results.push(item);
+              continue;
+            }
+
+            await gc.post(
+              '/api/v2/conversations/callbacks/bulk/disconnect',
+              {
+                callbackDisconnectIdentifiers: [
+                  {
+                    conversationId,
+                    callbackId: callback.id,
+                  },
+                ],
+              }
+            );
+          } else {
+            const endpoints = {
+              email: 'emails',
+              message: 'messages',
+              chat: 'chats',
+            };
+
+            await gc.api(
+              'PATCH',
+              `/api/v2/conversations/${endpoints[mediaType]}/${conversationId}`,
+              {
+                body: {
+                  state: 'disconnected',
+                },
+              }
+            );
+          }
+
+          item.status = 'disconnect_requested';
+          item.reason =
+            'Genesys accepted the disconnect request. Final queue removal must be verified.';
+
+        } catch (error) {
+          item.status = 'failed';
+          item.reason =
+            error.message ||
+            'Disconnect request failed.';
+        }
+
+        results.push(item);
+      }
+
+      return {
+        dryRun,
+        queueId,
+        requested: conversationIds.length,
+        eligible: results.filter(
+          (item) => item.status === 'eligible'
+        ).length,
+        disconnectRequested: results.filter(
+          (item) =>
+            item.status === 'disconnect_requested'
+        ).length,
+        skipped: results.filter(
+          (item) => item.status === 'skipped'
+        ).length,
+        failed: results.filter(
+          (item) => item.status === 'failed'
+        ).length,
+        results,
+        note:
+          'Disconnect requests are not proof of final queue removal. Re-run preview_queue_cleanup to verify the remaining backlog.',
+      };
+    },
+  },
   {
   name: 'list_queue_members',
   description: 'List the users who are members of a Genesys Cloud routing queue.',
@@ -9259,7 +9608,7 @@ export const TOOL_GROUPS = [
   { name: 'Users & Skills', icon: '👥', tools: ['list_users', 'get_user', 'create_user', 'list_skills', 'create_skill', 'assign_user_skill', 'remove_user_skill', 'update_user_contact_options', 'set_user_direct_routing_tag'] },
   { name: 'Groups', icon: '👨‍👩‍👧‍👦', tools: ['update_group_users'] },
   { name: 'Schedules & Hours', icon: '🕐', tools: ['list_schedules', 'create_schedule', 'create_schedule_group' ] },
-  { name: 'Queue Operations & Cleanup', icon: '🧹', tools: ['preview_queue_cleanup' ] },
+  { name: 'Queue Operations & Cleanup', icon: '🧹', tools: ['preview_queue_cleanup', 'execute_queue_cleanup' ] },
   { name: 'Outbound (Campaigns & Cadences)', icon: '📤', tools: ['list_contact_lists', 'get_contact_list', 'create_contact_list', 'add_contacts', 'create_attempt_limits', 'create_callable_time_set', 'create_dnc_list', 'list_campaigns', 'get_campaign', 'create_campaign', 'create_campaign_sequence', 'list_outbound_assets', 'render_cadence'] },
   { name: 'Flow Analytics & Instrumentation', icon: '📈', tools: ['list_flow_outcomes', 'create_flow_outcome', 'list_flow_milestones', 'create_flow_milestone' ]},
   { name: 'Flows (Architect)', icon: '🌳', tools: ['list_flows', 'get_flow', 'get_flow_configuration', 'list_prompts', 'render_flow', 'export_flow', 'get_bot_flow_intents' ] },
