@@ -6547,10 +6547,17 @@ if (conversations.length < pageSize) {
           },
         };
 
-        const result = await gc.post(
-          `/api/v2/analytics/conversations/activity/query?pageNumber=${pageNumber}&pageSize=${pageSize}`,
-          query
-        );
+      const result = await gc.api(
+  'POST',
+  '/api/v2/analytics/conversations/activity/query',
+  {
+    query: {
+      pageNumber,
+      pageSize,
+    },
+    body: query,
+  }
+);
 
         pagesProcessed++;
 
