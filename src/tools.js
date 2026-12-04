@@ -2209,7 +2209,413 @@ export const TOOLS = [
       /*
        * Never assume an unknown assignment
        * status means the
-    // ----- mock data actions -----
+    // ----- Execute DID Assignment to User -----
+  {
+    name: 'execute_number_assignment',
+    description:
+      'Assign a verified available DID to an unused work-phone address slot on a Genesys Cloud user. Preserves existing addresses, validates user version and DID availability, and verifies the saved assignment. Dry-run by default. Does not configure Direct Routing, primary contact information, or station assignment.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        user: {
+          type: 'string',
+          description:
+            'Genesys Cloud user name, email, or ID.',
+        },
+        phone_number: {
+          type: 'string',
+          description:
+            'Telephone number in E.164 format.',
+        },
+        address_type: {
+          type: 'string',
+          enum: [
+            'WORK',
+            'WORK2',
+            'WORK3',
+            'WORK4'
+          ],
+          description:
+            'Unused work-phone slot for the assignment.',
+        },
+        expected_user_version: {
+          type: 'integer',
+          description:
+            'User version from the reviewed assignment preview.',
+        },
+        dry_run: {
+          type: 'boolean',
+          description:
+            'Defaults to true. When true, no changes are made.',
+        },
+        confirm_assignment: {
+          type: 'boolean',
+          description:
+            'Must be true to execute a live assignment.',
+        },
+      },
+      required: [
+        'user',
+        'phone_number',
+        'address_type',
+        'expected_user_version'
+      ],
+      additionalProperties: false,
+    },
+
+    handler: async (gc, a) => {
+      const userRef = String(a.user || '').trim();
+      const phoneNumber = String(
+        a.phone_number || ''
+      ).trim();
+
+      const addressType = a.address_type;
+      const dryRun = a.dry_run !== false;
+
+      if (!userRef) {
+        throw new GenesysError(
+          'user is required.',
+          400
+        );
+      }
+
+      if (
+        !/^\+[1-9]\d{1,14}$/.test(phoneNumber)
+      ) {
+        throw new GenesysError(
+          'phone_number must use E.164 format.',
+          400
+        );
+      }
+
+      if (
+        !Number.isInteger(
+          a.expected_user_version
+        ) ||
+        a.expected_user_version < 0
+      ) {
+        throw new GenesysError(
+          'A valid expected_user_version is required.',
+          400
+        );
+      }
+
+      /*
+       * Resolve and retrieve the user.
+       */
+      const resolved = await res*lveOne(
+        gc,
+        'user'*
+        '/api/v2/users',
+        *serRef
+      );
+
+      const userI* = pathId(
+        'user id',
+    *   resolved.id
+      );
+
+      const user = await gc.get(
+        `/api/v2/users/${userId}`
+      );
+
+      if (
+        user.version !==
+        a.expected_user_version
+      ) {
+        throw new GenesysError(
+          'The user changed since the assignment preview. Run a new preview.',
+          409
+        );
+      }
+
+      if (!Array.isArray(user.addresses)) {
+        throw new GenesysError(
+          'User addresses are unavailable. Assignment stopped.',
+          502
+        );
+      }
+
+      /*
+       * Check for an existing assignment.
+       */
+      function normalizePhone(va*ue) {
+        return String(value *| '')
+          .replace(/[^\d+]/g, '');
+      }
+
+      const existingNumber =
+        user.addresses.find(
+          (address) =>
+            normalizePhone(address.address) ===
+            phoneNumber
+        );
+
+      if (existingNumber) {
+        return {
+          updated: false,
+          alreadyConfigured: true,
+          userId,
+          phoneNumber,
+          existingAddress: existingNumber,
+          note:
+            'The user already has this telephone number. No changes were made.',
+        };
+      }
+
+      /*
+       * Verify that the requested work-phone
+       * slot is not occupied.
+       */
+      const occupiedSlot =
+        user.addresses.find(
+          (address) =>
+            String(address.mediaType || '')
+              .toUpperCase() === 'PHONE' &&
+            String(address.type || '')
+              .toUpperCase() === addressType
+        );
+
+      if (occupiedSlot) {
+        throw new GenesysError(
+          `The ${addressType} phone slot is already occupied. Assignment stopped.`,
+          409
+        );
+      }
+
+      /*
+       * Retrieve DID inventory.
+       */
+      const didResponse = *wait gc.listAll(
+        '/api/v2/*elephony/providers/edges/dids'
+   *  );
+
+      if (didResponse.trunca*ed === true) {
+        throw new G*nesysError(
+          'DID invento*y is incomplete. Assignment stoppe*.',
+          409
+        );
+      }
+
+      const dids = Array.isArray(
+        didResponse.entities
+      )
+        ? didResponse.entities
+        : [];
+
+      const did = dids.find(
+        (record) =>
+          normalizePhone(
+            record.phoneNumber ||
+            record.number ||
+            record.did
+          ) === phoneNumber
+      );
+
+      if (!did) {
+        throw new GenesysError(
+          'The telephone number was not found in the DID inventory.',
+          404
+        );
+      }
+
+      /*
+       * Fail closed if the DID assignment
+       * status is not explicitly available.
+       */
+      if (did.assigned !== false) {
+        throw new GenesysError(
+          did.assigned === true
+            ? 'The DID is already assigned.'
+            : 'The DID assignment status is unknown. Assignment stopped.',
+          409
+        );
+      }
+
+      if (
+        did.ownerId ||
+        did.owner?.id
+      ) {
+        throw new GenesysError(
+          'The DID has an existing owner. Assignment stopped.',
+          409
+        );
+      }
+
+      /*
+       * Build the new phone address.
+       */
+      const newAddress = {
+        address: phoneNumber,
+        display: phoneNumber,
+        mediaType: 'PHONE',
+        type: addressType,
+      };
+
+      const proposedAddresses = [
+        ...user.addresses,
+        newAddress,
+      ];
+
+      const patchBody = {
+        version: user.version,
+        addresses: proposedAddresses,
+      };
+
+      /*
+       * Preview without changing Genesys.
+       */
+      if (dryRun) {
+        retu*n {
+          previewOnly: true,
+ *        updated: false,
+          *serId,
+          userName: user.na*e || null,
+          phoneNumber,
+*         addressType,
+          userVersion: user.version,
+          existingAddressCount:
+            user.addresses.length,
+          proposedAddressCount:
+            proposedAddresses.length,
+          proposedPatchBody: patchBody,
+          note:
+            'Dry run only. No telephone number was assigned.',
+        };
+      }
+
+      if (a.confirm_assignment !== true) {
+        throw new GenesysError(
+          'Explicit confirmation is required for live DID assignment.',
+          400
+        );
+      }
+
+      /*
+       * Re-read immediately before PATCH.
+       */
+      const latestUser = await gc.get(
+        `/api/v2/users/${userId}`
+      );
+
+      if (
+        latestUser.version !== user.version ||
+        JSON.stringify(latestUser.addresses) !==
+        JSON.stringify(user.addresses)
+      ) {
+        throw new GenesysError(
+          'The user configuration changed before execution. Assignment stopped.',
+          409
+        );
+      }
+
+      /*
+       * Recheck DID status before assignment.
+       */
+      const latestDidResponse = *wait gc.listAll(
+        '/api/v2/*elephony/providers/edges/dids'
+   *  );
+
+      if (latestDidResponse.*runcated === true) {
+        throw*new GenesysError(
+          'DID i*ventory became incomplete. Assignm*nt stopped.',
+          409
+      * );
+      }
+
+      const latestDid*= (
+        latestDidResponse.entities || []
+      ).find(
+        (record) =>
+          normalizePhone(
+            record.phoneNumber ||
+            record.number ||
+            record.did
+          ) === phoneNumber
+      );
+
+      if (
+        !latestDid ||
+        latestDid.assigned !== false ||
+        latestDid.ownerId ||
+        latestDid.owner?.id
+      ) {
+        throw new GenesysError(
+          'DID availability changed or could not be confirmed. Assignment stopped.',
+          409
+        );
+      }
+
+      /*
+       * Apply the assignment.
+       */
+      await gc.api(
+        'PATCH',
+        `/api/v2/users/${userId}`,
+        {
+          body: patchBody,
+        }
+      );
+
+      /*
+       * Verify the saved configuration.
+       */
+      const savedUser =*await gc.get(
+        `/api/v2/use*s/${userId}`
+      );
+
+      const*savedAddresses =
+        Array.isA*ray(savedUser.addresses)
+         *? savedUser.addresses
+          : *];
+
+      const savedAddress =
+   *    savedAddresses.find(
+         *(address) =>
+            normalize*hone(address.address) ===
+        *     phoneNumber &&
+            St*ing(address.mediaType || '')
+     *        .toUpperCase() === 'PHONE'*&&
+            String(address.type*|| '')
+              .toUpperCase(* === addressType
+        );
+
+     *const existingPreserved =
+        *ser.addresses.every(
+          (or*ginal) =>
+            savedAddress*s.some(
+              (saved) =>
+ *              JSON.stringify(saved* ===
+                JSON.stringif*(original)
+            )
+        )*
+
+      const verified =
+        B*olean(savedAddress) &&
+        existingPreserved;
+
+      return {
+        updateSubmitted: true,
+        verified,
+        userId,
+        userName:
+          savedUser.name || user.name,
+        phoneNumber,
+        addressType,
+        savedAddress:
+          savedAddress || null,
+        existingAddressesPreserved:
+          existingPreserved,
+        note:
+          verified
+            ? 'Telephone number saved to the user work-phone address slot and existing addresses verified.'
+            : 'Genesys accepted the update, but verification found a discrepancy. Inspect the user before retrying.',
+      };
+    },
+  },
+    
+        
+        // ----- mock data actions -----
 
 {
   name: 'create_mock_data_action',
@@ -11647,7 +12053,7 @@ export const WRITE_TOOLS = new Set([
 
 export const TOOL_GROUPS = [
   { name: 'Org & Connection', icon: '🔌', tools: ['about', 'check_connection', 'list_divisions', 'list_did_pools' ] },
-  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans', 'get_number_plan', 'create_number_plan', 'update_number_plan', 'execute_number_plan_update', 'list_available_numbers', 'get_user_phone_numbers', 'assign_number_to_user' ] },
+  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans', 'get_number_plan', 'create_number_plan', 'update_number_plan', 'execute_number_plan_update', 'list_available_numbers', 'get_user_phone_numbers', 'assign_number_to_user', 'execute_number_assignment' ] },
   { name: 'Mock Data Actions', icon: '🧪', tools: ['create_mock_data_action', 'replace_mock_responses' ] },
   { name: 'Quality Management', icon: '📊', tools: ['list_quality_evaluations', 'get_quality_evaluation', 'get_quality_evaluation_form', 'get_quality_question_scores', 'get_quality_conversation', 'create_quality_evaluation_form',] },
   { name: 'Customer Surveys', icon: '📝', tools: ['list_quality_surveys', 'find_quality_survey_responses', 'get_quality_survey', 'get_quality_survey_form', 'get_quality_survey_question_scores', 'create_customer_survey_form',] },
