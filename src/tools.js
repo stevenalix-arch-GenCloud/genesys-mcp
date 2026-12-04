@@ -1858,6 +1858,171 @@ export const TOOLS = [
       };
     },
   },
+
+    // ----- Get User Phone Numbers -----
+  {
+    name: 'get_user_phone_numbers',
+    description:
+      'Retrieve the telephone, SMS, and other contact addresses configured on a Genesys Cloud user. Identifies primary contact addresses and returns the current user configuration without making changes. Useful before assigning, changing, or removing a DID.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        user: {
+          type: 'string',
+          description:
+            'Genesys Cloud user name, email address, or user ID.',
+        },
+      },
+      required: ['user'],
+      additionalProperties: false,
+    },
+
+    handler: async (gc, a) => {
+      const userRef = String(
+        a.user || ''
+      ).trim();
+
+      if (!userRef) {
+        throw new GenesysError(
+          'user is required.',
+          400
+        );
+      }
+
+      /*
+       * Resolve the user.
+       */
+      const resolvedUser = await resolveOne(
+        gc,
+        'user',
+        '/api/v2/users',
+        userRef
+      );
+
+      const userId = pathId(
+        'user id',
+        resolvedUser.id
+      );
+
+      /*
+       * Retrieve the complete user profile.
+       */
+      const user = await gc.get(
+        `/api/v2/users/${userId}`
+      );
+
+      const addresses =
+        Array.isArray(user.addresses)
+          ? user.addresses
+          : [];
+
+      const primaryContactInfo =
+        user.primaryContactInfo || {};
+
+      const phoneAddresses = [];
+      const smsAddresses = [];
+      const emailAddresses = [];
+      const otherAddresses = [];
+
+      for (const address of addresses) {
+        const type = String(
+          address.type || ''
+        ).toLowerCase();
+
+        const mediaType = String(
+          address.mediaType || ''
+        ).toLowerCase();
+
+        const record = {
+          id: address.id || null,
+          type: address.type || null,
+          mediaType: address.mediaType || null,
+          address:
+            address.address || null,
+          display:
+            address.display || null,
+          extension:
+            address.extension || null,
+          integration:
+            address.integration || null,
+          rawConfiguration: address,
+        };
+
+        if (
+          mediaType === 'phone' ||
+          mediaType === 'voice'
+        ) {
+          record.primary =
+            primaryContactInfo.phone?.id ===
+            address.id;
+
+          phoneAddresses.push(record);
+
+        } else if (
+          mediaType === 'sms'
+        ) {
+          record.primary =
+            primaryContactInfo.sms?.id ===
+            address.id;
+
+          smsAddresses.push(record);
+
+        } else if (
+          mediaType === 'email'
+        ) {
+          record.primary =
+            primaryContactInfo.email?.id ===
+            address.id;
+
+          emailAddresses.push(record);
+
+        } else {
+          otherAddresses.push(record);
+        }
+      }
+
+      return {
+        readOnly: true,
+
+        user: {
+          id: user.id || userId,
+          name:
+            user.name ||
+            resolvedUser.name ||
+            null,
+          email:
+            user.email || null,
+          state:
+            user.state || null,
+          division:
+            user.division || null,
+        },
+
+        primaryContactInfo,
+
+        phoneAddresses,
+        smsAddresses,
+        emailAddresses,
+        otherAddresses,
+
+        counts: {
+          phone:
+            phoneAddresses.length,
+          sms:
+            smsAddresses.length,
+          email:
+            emailAddresses.length,
+          other:
+            otherAddresses.length,
+        },
+
+        rawAddresses: addresses,
+
+        note:
+          'Read-only user contact-address inventory. A phone address on a user profile does not automatically prove that a DID is available, correctly routed, or assigned to a working station.',
+      };
+    },
+  },
     // ----- mock data actions -----
 
 {
@@ -11296,7 +11461,7 @@ export const WRITE_TOOLS = new Set([
 
 export const TOOL_GROUPS = [
   { name: 'Org & Connection', icon: '🔌', tools: ['about', 'check_connection', 'list_divisions', 'list_did_pools' ] },
-  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans', 'get_number_plan', 'create_number_plan', 'update_number_plan', 'execute_number_plan_update', 'list_available_numbers' ] },
+  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans', 'get_number_plan', 'create_number_plan', 'update_number_plan', 'execute_number_plan_update', 'list_available_numbers', 'get_user_phone_numbers' ] },
   { name: 'Mock Data Actions', icon: '🧪', tools: ['create_mock_data_action', 'replace_mock_responses' ] },
   { name: 'Quality Management', icon: '📊', tools: ['list_quality_evaluations', 'get_quality_evaluation', 'get_quality_evaluation_form', 'get_quality_question_scores', 'get_quality_conversation', 'create_quality_evaluation_form',] },
   { name: 'Customer Surveys', icon: '📝', tools: ['list_quality_surveys', 'find_quality_survey_responses', 'get_quality_survey', 'get_quality_survey_form', 'get_quality_survey_question_scores', 'create_customer_survey_form',] },
