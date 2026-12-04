@@ -181,6 +181,148 @@ export const TOOLS = [
       };
     },
   },
+  // ----- Telephony Number Plans -----
+  {
+    name: 'list_number_plans',
+    description:
+      'List Genesys Cloud telephony number plans for a specified site or all accessible sites. Returns site names, number-plan names, dialing rules, classifications, matching rules, and normalization formats. Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        site: {
+          type: 'string',
+          description:
+            'Optional Genesys Cloud telephony site name or ID. When omitted, inspect all accessible sites.',
+        },
+        name_filter: {
+          type: 'string',
+          description:
+            'Optional case-insensitive filter for number-plan names.',
+        },
+      },
+      additionalProperties: false,
+    },
+
+    handler: async (gc, a) => {
+      const siteRef = String(a.site || '').trim();
+      const nameFilter = String(
+        a.name_filter || ''
+      ).trim().toLowerCase();
+
+      let sites = [];
+
+      if (siteRef) {
+        const site = await resolveOne(
+          gc,
+          'telephony site',
+          '/api/v2/telephony/providers/edges/sites',
+          siteRef
+        );
+
+        sites = [{
+          id: pathId('site id', site.id),
+          name: site.name || siteRef,
+        }];
+      } else {
+        const result = await gc.listAll(
+          '/api/v2/telephony/providers/edges/sites'
+        );
+
+        sites = Array.isArray(result.entities)
+          ? result.entities.map((site) => ({
+              id: site.id,
+              name: site.name || null,
+            }))
+          : [];
+      }
+
+      const results = [];
+
+      for (const site of sites) {
+        try {
+          const response = await gc.get(
+            `/api/v2/telephony/providers/edges/sites/${pathId(
+              'site id',
+              site.id
+            )}/numberplans`
+          );
+
+          const plans = Array.isArray(response)
+            ? response
+            : Array.isArray(response.entities)
+              ? response.entities
+              : Array.isArray(response.numberPlans)
+                ? response.numberPlans
+                : null;
+
+          if (!plans) {
+            results.push({
+              siteId: site.id,
+              siteName: site.name,
+              error:
+                'Unexpected number-plan response structure.',
+              responseKeys:
+                response && typeof response === 'object'
+                  ? Object.keys(response)
+                  : [],
+            });
+            continue;
+          }
+
+          const filtered = plans.filter((plan) =>
+            !nameFilter ||
+            String(plan.name || '')
+              .toLowerCase()
+              .includes(nameFilter)
+          );
+
+          results.push({
+            siteId: site.id,
+            siteName: site.name,
+            total: filtered.length,
+            numberPlans: filtered.map((plan) => ({
+              id: plan.id || null,
+              name: plan.name || null,
+              description: plan.description || null,
+              classification:
+                plan.classification || null,
+              matchType: plan.matchType || null,
+              match: plan.match || null,
+              normalizedFormat:
+                plan.normalizedFormat || null,
+              priority: plan.priority ?? null,
+              digitLength: plan.digitLength ?? null,
+              numbers: plan.numbers || [],
+              version: plan.version ?? null,
+              state: plan.state || null,
+            })),
+          });
+        } catch (error) {
+          results.push({
+            siteId: site.id,
+            siteName: site.name,
+            error:
+              error.message ||
+              'Unable to retrieve number plans.',
+          });
+        }
+      }
+
+      return {
+        readOnly: true,
+        sitesInspected: sites.length,
+        sites: results,
+        totalNumberPlans: results.reduce(
+          (total, site) =>
+            total + (site.total || 0),
+          0
+        ),
+        note:
+          'Number plans control dialing and number normalization. They do not assign DIDs to users.',
+      };
+    },
+  },
+  
     // ----- mock data actions -----
 
 {
@@ -9619,6 +9761,7 @@ export const WRITE_TOOLS = new Set([
 
 export const TOOL_GROUPS = [
   { name: 'Org & Connection', icon: '🔌', tools: ['about', 'check_connection', 'list_divisions', 'list_did_pools' ] },
+  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans'] },
   { name: 'Mock Data Actions', icon: '🧪', tools: ['create_mock_data_action', 'replace_mock_responses' ] },
   { name: 'Quality Management', icon: '📊', tools: ['list_quality_evaluations', 'get_quality_evaluation', 'get_quality_evaluation_form', 'get_quality_question_scores', 'get_quality_conversation', 'create_quality_evaluation_form',] },
   { name: 'Customer Surveys', icon: '📝', tools: ['list_quality_surveys', 'find_quality_survey_responses', 'get_quality_survey', 'get_quality_survey_form', 'get_quality_survey_question_scores', 'create_customer_survey_form',] },
