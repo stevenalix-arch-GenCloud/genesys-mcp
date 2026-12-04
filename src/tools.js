@@ -2614,7 +2614,119 @@ export const TOOLS = [
     },
   },
     
-        
+     // ----- Preview User Telephone Number Removal -----
+  {
+    name: 'unassign_number_from_user',
+    description:
+      'Prepare a read-only preview of removing a telephone number from a Genesys Cloud user. Validates the user and exact number, preserves unrelated addresses, and identifies potential primary-contact dependencies. Does not modify the user.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        user: {
+          type: 'string',
+          description:
+            'Genesys Cloud user name, email, or ID.',
+        },
+        phone_number: {
+          type: 'string',
+          description:
+            'Telephone number to remove in E.164 format.',
+        },
+      },
+      required: [
+        'user',
+        'phone_number',
+      ],
+      additionalProperties: false,
+    },
+
+    handler: async (gc, a) => {
+      const userRef = String(
+        a.user || ''
+      ).trim();
+
+      const phoneNumber = String(
+        a.phone_number || ''
+      ).trim();
+
+      if (!userRef) {
+        throw new GenesysError(
+          'user is required.',
+          400
+        );
+      }
+
+      if (
+        !/^\+[1-9]\d{1,14}$/.test(phoneNumber)
+      ) {
+        throw new GenesysError(
+          'phone_number must use E.164 format.',
+          400
+        );
+      }
+
+      /*
+       * Resolve and retrieve the user.
+       */
+      const resolved = await resolveOne(
+        gc,
+        'user',
+        '/api/v2/users',
+        userRef
+      );
+
+      const userId = pathId(
+        'user id',
+        resolved.id
+      );
+
+      const user = await gc.get(
+        `/api/v2/users/${userId}`
+      );
+
+      if (!Number.isInteger(user.version)) {
+        throw new GenesysError(
+          'User version is unavailable.',
+          502
+        );
+      }
+
+      if (!Array.isArray(user.addresses)) {
+        throw new GenesysError(
+          'User addresses are unavailable.',
+          502
+        );
+      }
+
+      /*
+       * Normalize numbers for comparison.
+       */
+      function normalizePhone(value) {
+        return String(value || '')
+          .replace(/[^\d+]/g, '');
+      }
+
+      /*
+       * Find exact matching PHONE addresses.
+       */
+      const matchingAddresses =
+        user.addresses.filter(
+          (address) =>
+            String(
+              address.mediaType || ''
+            ).toUpperCase() === 'PHONE' &&
+            normalizePhone(
+              address.address
+            ) === phoneNumber
+        );
+
+      if (!matchingAddresses.length) {
+        return {
+          previewOnly: true,
+          found: false,
+          removed: false,
+          userId,
+          phoneNumber     
         // ----- mock data actions -----
 
 {
@@ -12053,7 +12165,7 @@ export const WRITE_TOOLS = new Set([
 
 export const TOOL_GROUPS = [
   { name: 'Org & Connection', icon: '🔌', tools: ['about', 'check_connection', 'list_divisions', 'list_did_pools' ] },
-  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans', 'get_number_plan', 'create_number_plan', 'update_number_plan', 'execute_number_plan_update', 'list_available_numbers', 'get_user_phone_numbers', 'assign_number_to_user', 'execute_number_assignment' ] },
+  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans', 'get_number_plan', 'create_number_plan', 'update_number_plan', 'execute_number_plan_update', 'list_available_numbers', 'get_user_phone_numbers', 'assign_number_to_user', 'execute_number_assignment', 'unassign_number_from_user' ] },
   { name: 'Mock Data Actions', icon: '🧪', tools: ['create_mock_data_action', 'replace_mock_responses' ] },
   { name: 'Quality Management', icon: '📊', tools: ['list_quality_evaluations', 'get_quality_evaluation', 'get_quality_evaluation_form', 'get_quality_question_scores', 'get_quality_conversation', 'create_quality_evaluation_form',] },
   { name: 'Customer Surveys', icon: '📝', tools: ['list_quality_surveys', 'find_quality_survey_responses', 'get_quality_survey', 'get_quality_survey_form', 'get_quality_survey_question_scores', 'create_customer_survey_form',] },
