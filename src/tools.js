@@ -884,6 +884,361 @@ export const TOOLS = [
       };
     },
   },
+  // ----- Update Telephony Number Plan -----
+  {
+    name: 'update_number_plan',
+    description:
+      'Prepare a read-only preview of changes to an existing Genesys Cloud telephony number plan. Retrieves the current site configuration, validates requested changes, and shows the proposed update while preserving unrelated plans. Does not execute the update.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        site: {
+          type: 'string',
+          description: 'Telephony site name or ID.',
+        },
+        number_plan: {
+          type: 'string',
+          description: 'Existing number plan name or ID.',
+        },
+        changes: {
+          type: 'object',
+          description: 'Fields to update on the number plan.',
+          properties: {
+            name: {
+              type: 'string',
+            },
+            description: {
+              type: 'string',
+            },
+            classification: {
+              type: 'string',
+            },
+            match_type: {
+              type: 'string',
+            },
+            match: {
+              type: 'string',
+            },
+            normalized_format: {
+              type: 'string',
+            },
+            priority: {
+              type: 'number',
+            },
+            numbers: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  start: {
+                    type: 'string',
+                  },
+                  end: {
+                    type: 'string',
+                  },
+                },
+                required: ['start', 'end'],
+                additionalProperties: false,
+              },
+            },
+          },
+          additionalProperties: false,
+        },
+      },
+      required: [
+        'site',
+        'number_plan',
+        'changes',
+      ],
+      additionalProperties: false,
+    },
+
+    handler: async (gc, a) => {
+      const siteRef = String(
+        a.site || ''
+      ).trim();
+
+      const planRef = String(
+        a.number_plan || ''
+      ).trim();
+
+      if (!siteRef || !planRef) {
+        throw new GenesysError(
+          'site and number_plan are required.',
+          400
+        );
+      }
+
+      const changes = a.changes;
+
+      if (
+        !changes ||
+        typeof changes !== 'object' ||
+        Array.isArray(changes) ||
+        !Object.keys(changes).length
+      ) {
+        throw new GenesysError(
+          'Provide at least one field to update.',
+          400
+        );
+      }
+
+      const allowedFields = {
+        name: 'name',
+        description: 'description',
+        classification: 'classification',
+        match_type: 'matchType',
+        match: 'match',
+        normalized_format: 'normalizedFormat',
+        priority: 'priority',
+        numbers: 'numbers',
+      };
+
+      const invalidFields =
+        Object.keys(changes).filter(
+          (key) => !allowedFields[key]
+        );
+
+      if (invalidFields.length) {
+        throw new GenesysError(
+          `Unsupported update fields: ${invalidFields.join(', ')}`,
+          400
+        );
+      }
+
+      const site = await resolveOne(
+        gc,
+        'telephony site',
+        '/api/v2/telephony/providers/edges/sites',
+        siteRef
+      );
+
+      const siteId = pathId(
+        'site id',
+        site.id
+      );
+
+      const endpoint =
+        `/api/v2/telephony/providers/edges/sites/${siteId}/numberplans`;
+
+      const response = await gc.get(
+        endpoint
+      );
+
+      const plans = Array.isArray(response)
+        ? response
+        : Array.isArray(response?.entities)
+          ? response.entities
+          : Array.isArray(response?.numberPlans)
+            ? response.numberPlans
+            : null;
+
+      if (!plans) {
+        throw new GenesysError(
+          'Unexpected number-plan response structure. Update preview stopped.',
+          502
+        );
+      }
+
+      const matches = plans.filter(
+        (plan) =>
+          String(plan.id || '')
+            .toLowerCase() ===
+            planRef.toLowerCase() ||
+          String(plan.name || '')
+            .trim()
+            .toLowerCase() ===
+            planRef.toLowerCase()
+      );
+
+      if (!matches.length) {
+        throw new GenesysError(
+          `Number plan "${planRef}" was not found.`,
+          404
+        );
+      }
+
+      if (matches.length > 1) {
+        throw new GenesysError(
+          'Multiple number plans matched. Use the plan ID.',
+          409
+        );
+      }
+
+      const originalPlan = matches[0];
+
+      /*
+       * Clone the existing plan so the
+       * retrieved configuration is unchanged.
+       */
+      const proposedPlan = {
+        ...originalPlan,
+      };
+
+      for (const [key, value] of
+        Object.entries(changes)) {
+        const targetField =
+          allowedFields[key];
+
+        if (key === 'numbers') {
+          if (
+            !Array.isArray(value) ||
+            value.some(
+              (range) =>
+                !range ||
+                !String(range.start || '').trim() ||
+                !String(range.end || '').trim()
+            )
+          ) {
+            throw new GenesysError(
+              'numbers must contain complete start/end ranges.',
+              400
+            );
+          }
+
+          proposedPlan.numbers = value.map(
+            (range) => ({
+              start: String(range.start).trim(),
+              end: String(range.end).trim(),
+            })
+          );
+        } else if (key === 'priority') {
+          if (
+            !Number.isInteger(value) ||
+            value < 0
+          ) {
+            throw new GenesysError(
+              'priority must be a non-negative integer.',
+              400
+            );
+          }
+
+          proposedPlan.priority = value;
+        } else {
+          if (
+            typeof value !== 'string' ||
+            !value.trim()
+          ) {
+            throw new GenesysError(
+              `${key} must be a non-empty string.`,
+              400
+            );
+          }
+
+          proposedPlan[targetField] =
+            value.trim();
+        }
+      }
+
+      /*
+       * Prevent duplicate plan names.
+       */
+      const duplicate = plans.find(
+        (plan) =>
+          plan !== originalPlan &&
+          String(plan.name || '')
+            .trim()
+            .toLowerCase() ===
+          String(proposedPlan.name || '')
+            .trim()
+            .toLowerCase()
+      );
+
+      if (duplicate) {
+        throw new GenesysError(
+          'Another number plan already uses the proposed name.',
+          409
+        );
+      }
+
+      /*
+       * Validate number-list matching.
+       */
+      if (
+        [
+          'numberList',
+          'e164NumberList',
+        ].includes(proposedPlan.matchType)
+      ) {
+        if (
+          !Array.isArray(proposedPlan.numbers) ||
+          !proposedPlan.numbers.length ||
+          proposedPlan.numbers.some(
+            (range) =>
+              !String(range.start || '').trim() ||
+              !String(range.end || '').trim()
+          )
+        ) {
+          throw new GenesysError(
+            'Number-list matching requires at least one complete range.',
+            400
+          );
+        }
+      }
+
+      /*
+       * Prepare the proposed complete site
+       * configuration without writing it.
+       */
+      const proposedPlans = plans.map(
+        (plan) =>
+          plan === originalPlan
+            ? proposedPlan
+            : plan
+      );
+
+      const changedFields =
+        Object.keys(changes).map(
+          (key) => ({
+            field: key,
+            before:
+              originalPlan[allowedFields[key]] ?? null,
+            after:
+              proposedPlan[allowedFields[key]] ?? null,
+          })
+        );
+
+      return {
+        previewOnly: true,
+        updated: false,
+
+        site: {
+          id: siteId,
+          name: site.name || siteRef,
+        },
+
+        numberPlan: {
+          id: originalPlan.id || null,
+          name: originalPlan.name || null,
+        },
+
+        changedFields,
+
+        originalPlan,
+        proposedPlan,
+
+        existingPlanCount:
+          plans.length,
+
+        proposedPlanCount:
+          proposedPlans.length,
+
+        unrelatedPlansPreserved:
+          plans.length - 1,
+
+        proposedPlanNames:
+          proposedPlans.map(
+            (plan) => plan.name
+          ),
+
+        requiresConfirmation: true,
+
+        note:
+          'Read-only update preview. No Genesys configuration was modified. The proposed changes must be reviewed before implementing the site-level PUT operation.',
+      };
+    },
+  },
+  
     // ----- mock data actions -----
 
 {
@@ -10322,7 +10677,7 @@ export const WRITE_TOOLS = new Set([
 
 export const TOOL_GROUPS = [
   { name: 'Org & Connection', icon: '🔌', tools: ['about', 'check_connection', 'list_divisions', 'list_did_pools' ] },
-  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans', 'get_number_plan', 'create_number_plan' ] },
+  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans', 'get_number_plan', 'create_number_plan', 'update_number_plan' ] },
   { name: 'Mock Data Actions', icon: '🧪', tools: ['create_mock_data_action', 'replace_mock_responses' ] },
   { name: 'Quality Management', icon: '📊', tools: ['list_quality_evaluations', 'get_quality_evaluation', 'get_quality_evaluation_form', 'get_quality_question_scores', 'get_quality_conversation', 'create_quality_evaluation_form',] },
   { name: 'Customer Surveys', icon: '📝', tools: ['list_quality_surveys', 'find_quality_survey_responses', 'get_quality_survey', 'get_quality_survey_form', 'get_quality_survey_question_scores', 'create_customer_survey_form',] },
