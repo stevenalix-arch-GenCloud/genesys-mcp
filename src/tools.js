@@ -1651,6 +1651,213 @@ export const TOOLS = [
       };
     },
   },
+
+    // ----- Discover Available DID Numbers -----
+  {
+    name: 'list_available_numbers',
+    description:
+      'Read-only discovery of Genesys Cloud DID telephone numbers and their assignment status. Returns explicitly unassigned numbers as available candidates, assigned numbers separately, and unknown statuses separately. Does not reserve or assign numbers.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        number_filter: {
+          type: 'string',
+          description:
+            'Optional phone number prefix or substring.',
+        },
+        include_assigned: {
+          type: 'boolean',
+          description:
+            'Include assigned numbers in the results. Defaults to false.',
+        },
+        maximum_results: {
+          type: 'number',
+          description:
+            'Maximum numbers returned per category. Defaults to 100, maximum 500.',
+        },
+      },
+      additionalProperties: false,
+    },
+
+    handler: async (gc, a) => {
+      const numberFilter = String(
+        a.number_filter || ''
+      ).trim();
+
+      const includeAssigned =
+        a.include_assigned === true;
+
+      const maximumResults =
+        a.maximum_results === undefined
+          ? 100
+          : Number(a.maximum_results);
+
+      if (
+        !Number.isInteger(maximumResults) ||
+        maximumResults < 1 ||
+        maximumResults > 500
+      ) {
+        throw new GenesysError(
+          'maximum_results must be between 1 and 500.',
+          400
+        );
+      }
+
+      /*
+       * Retrieve DID assignment records.
+       */
+      const response = await gc.listAll(
+        '/api/v2/telephony/providers/edges/dids'
+      );
+
+      const dids = Array.isArray(response.entities)
+        ? response.entities
+        : [];
+
+      /*
+       * Only explicitly confirmed unassigned
+       * records are classified as available.
+       *
+       * An unknown status must never be
+       * interpreted as available.
+       */
+      function assignmentStatus(did) {
+        if (did.assigned === true) {
+          return 'assigned';
+        }
+
+        if (did.assigned === false) {
+          return 'available_candidate';
+        }
+
+        return 'unknown';
+      }
+
+      function numberOf(did) {
+        return String(
+          did.phoneNumber ||
+          did.number ||
+          did.did ||
+          ''
+        ).trim();
+      }
+
+      const available = [];
+      const assigned = [];
+      const unknown = [];
+
+      let matchingRecords = 0;
+
+      for (const did of dids) {
+        const number = numberOf(did);
+
+        if (!number) {
+          continue;
+        }
+
+        if (
+          numberFilter &&
+          !number.includes(numberFilter)
+        ) {
+          continue;
+        }
+
+        matchingRecords++;
+
+        const status =
+          assignmentStatus(did);
+
+        const record = {
+          id: did.id || null,
+          number,
+          assignmentStatus: status,
+          assigned: did.assigned ?? null,
+          ownerType:
+            did.ownerType || null,
+          owner:
+            did.owner || null,
+          ownerId:
+            did.owner?.id ||
+            did.ownerId ||
+            null,
+          poolId:
+            did.didPool?.id ||
+            did.didPoolId ||
+            null,
+          rawAssignment:
+            {
+              assigned:
+                did.assigned ?? null,
+              ownerType:
+                did.ownerType || null,
+            },
+        };
+
+        if (status === 'available_candidate') {
+          available.push(record);
+        } else if (status === 'assigned') {
+          assigned.push(record);
+        } else {
+          unknown.push(record);
+        }
+      }
+
+      const availableReturned =
+        available.slice(0, maximumResults);
+
+      const assignedReturned =
+        includeAssigned
+          ? assigned.slice(0, maximumResults)
+          : [];
+
+      const unknownReturned =
+        unknown.slice(0, maximumResults);
+
+      return {
+        readOnly: true,
+
+        numberFilter:
+          numberFilter || null,
+
+        recordsRetrieved:
+          dids.length,
+
+        matchingRecords,
+
+        availableCandidateCount:
+          available.length,
+
+        assignedCount:
+          assigned.length,
+
+        unknownStatusCount:
+          unknown.length,
+
+        availableNumbers:
+          availableReturned,
+
+        assignedNumbers:
+          assignedReturned,
+
+        unknownNumbers:
+          unknownReturned,
+
+        truncated:
+          response.truncated === true ||
+          available.length > maximumResults ||
+          unknown.length > maximumResults ||
+          (
+            includeAssigned &&
+            assigned.length > maximumResults
+          ),
+
+        assignmentReady: false,
+
+        note:
+          'Read-only DID inventory. Available candidates are numbers explicitly marked assigned=false by Genesys. Unknown assignment states are excluded from available candidates. Number availability must be revalidated before assignment.',
+      };
+    },
+  },
     // ----- mock data actions -----
 
 {
@@ -11089,7 +11296,7 @@ export const WRITE_TOOLS = new Set([
 
 export const TOOL_GROUPS = [
   { name: 'Org & Connection', icon: '🔌', tools: ['about', 'check_connection', 'list_divisions', 'list_did_pools' ] },
-  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans', 'get_number_plan', 'create_number_plan', 'update_number_plan', 'execute_number_plan_update' ] },
+  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans', 'get_number_plan', 'create_number_plan', 'update_number_plan', 'execute_number_plan_update', 'list_available_numbers' ] },
   { name: 'Mock Data Actions', icon: '🧪', tools: ['create_mock_data_action', 'replace_mock_responses' ] },
   { name: 'Quality Management', icon: '📊', tools: ['list_quality_evaluations', 'get_quality_evaluation', 'get_quality_evaluation_form', 'get_quality_question_scores', 'get_quality_conversation', 'create_quality_evaluation_form',] },
   { name: 'Customer Surveys', icon: '📝', tools: ['list_quality_surveys', 'find_quality_survey_responses', 'get_quality_survey', 'get_quality_survey_form', 'get_quality_survey_question_scores', 'create_customer_survey_form',] },
