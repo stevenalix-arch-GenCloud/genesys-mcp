@@ -475,6 +475,415 @@ export const TOOLS = [
       };
     },
   },
+
+    // ----- Create Telephony Number Plan -----
+  {
+    name: 'create_number_plan',
+    description:
+      'Create a Genesys Cloud telephony number plan in an existing site. Retrieves and preserves all existing plans before updating the site. Supports dry-run preview, duplicate detection, explicit confirmation, and read-back verification.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        site: {
+          type: 'string',
+          description:
+            'Telephony site name or ID.',
+        },
+        name: {
+          type: 'string',
+          description:
+            'Name of the new number plan.',
+        },
+        description: {
+          type: 'string',
+          description:
+            'Optional number plan description.',
+        },
+        classification: {
+          type: 'string',
+          description:
+            'Number plan classification.',
+        },
+        match_type: {
+          type: 'string',
+          description:
+            'Genesys number plan matchType.',
+        },
+        match: {
+          type: 'string',
+          description:
+            'Optional matching expression.',
+        },
+        normalized_format: {
+          type: 'string',
+          description:
+            'Optional normalized number format.',
+        },
+        numbers: {
+          type: 'array',
+          description:
+            'Optional number ranges for number-list matching.',
+          items: {
+            type: 'object',
+            properties: {
+              start: {
+                type: 'string',
+              },
+              end: {
+                type: 'string',
+              },
+            },
+            required: ['start', 'end'],
+            additionalProperties: false,
+          },
+        },
+        dry_run: {
+          type: 'boolean',
+          description:
+            'Preview without changing Genesys. Defaults to true.',
+        },
+        confirm_create: {
+          type: 'boolean',
+          description:
+            'Must be true to execute creation.',
+        },
+      },
+      required: [
+        'site',
+        'name',
+        'classification',
+        'match_type',
+      ],
+      additionalProperties: false,
+    },
+
+    handler: async (gc, a) => {
+      const siteRef = String(
+        a.site || ''
+      ).trim();
+
+      const name = String(
+        a.name || ''
+      ).trim();
+
+      const classification = String(
+        a.classification || ''
+      ).trim();
+
+      const matchType = String(
+        a.match_type || ''
+      ).trim();
+
+      if (
+        !siteRef ||
+        !name ||
+        !classification ||
+        !matchType
+      ) {
+        throw new GenesysError(
+          'site, name, classification, and match_type are required.',
+          400
+        );
+      }
+
+      const dryRun =
+        a.dry_run !== false;
+
+      const site = await resolveOne(
+        gc,
+        'telephony site',
+        '/api/v2/telephony/providers/edges/sites',
+        siteRef
+      );
+
+      const siteId = pathId(
+        'site id',
+        site.id
+      );
+
+      const endpoint =
+        `/api/v2/telephony/providers/edges/sites/${siteId}/numberplans`;
+
+      /*
+       * Retrieve the complete existing configuration.
+       */
+      const existingResponse =
+        await gc.get(endpoint);
+
+      const existingPlans =
+        Array.isArray(existingResponse)
+          ? existingResponse
+          : Array.isArray(existingResponse?.entities)
+            ? existingResponse.entities
+            : Array.isArray(existingResponse?.numberPlans)
+              ? existingResponse.numberPlans
+              : null;
+
+      if (!existingPlans) {
+        throw new GenesysError(
+          'Unexpected number-plan response. Creation stopped to protect existing configuration.',
+          502
+        );
+      }
+
+      /*
+       * Prevent duplicate plan names.
+       */
+      const duplicate =
+        existingPlans.find(
+          (plan) =>
+            String(plan.name || '')
+              .trim()
+              .toLowerCase() ===
+            name.toLowerCase()
+        );
+
+      if (duplicate) {
+        return {
+          created: false,
+          duplicate: true,
+          siteId,
+          name,
+          existingPlanId:
+            duplicate.id || null,
+          note:
+            'A number plan with this name already exists. No changes were made.',
+        };
+      }
+
+      /*
+       * Construct the new number plan.
+       */
+      const newPlan = {
+        name,
+        classification,
+        matchType,
+      };
+
+      if (a.description) {
+        newPlan.description =
+          String(a.description).trim();
+      }
+
+      if (a.match !== undefined) {
+        newPlan.match =
+          String(a.match);
+      }
+
+      if (
+        a.normalized_format !== undefined
+      ) {
+        newPlan.normalizedFormat =
+          String(a.normalized_format);
+      }
+
+      if (a.numbers !== undefined) {
+        if (!Array.isArray(a.numbers)) {
+          throw new GenesysError(
+            'numbers must be an array.',
+            400
+          );
+        }
+
+        newPlan.numbers =
+          a.numbers.map(
+            (range) => ({
+              start:
+                String(range.start),
+              end:
+                String(range.end),
+            })
+          );
+      }
+
+      /*
+       * Validate number-list requirements.
+       */
+      if (
+        [
+          'numberList',
+          'e164NumberList',
+        ].includes(matchType) &&
+        (
+          !Array.isArray(newPlan.numbers) ||
+          !newPlan.numbers.length ||
+          newPlan.numbers.some(
+            (range) =>
+              !range.start.trim() ||
+              !range.end.trim()
+          )
+        )
+      ) {
+        throw new GenesysError(
+          'Number-list matching requires at least one complete start/end range.',
+          400
+        );
+      }
+
+      /*
+       * Preserve all existing number plans.
+       */
+      const updatedPlans = [
+        ...existingPlans,
+        newPlan,
+      ];
+
+      /*
+       * Default behavior: preview only.
+       */
+      if (dryRun) {
+        return {
+          previewOnly: true,
+          created: false,
+          siteId,
+          siteName:
+            site.name || siteRef,
+          existingPlanCount:
+            existingPlans.length,
+          proposedPlanCount:
+            updatedPlans.length,
+          proposedPlan:
+            newPlan,
+          existingPlansPreserved:
+            existingPlans.map(
+              (plan) => ({
+                id: plan.id || null,
+                name: plan.name || null,
+              })
+            ),
+          note:
+            'Dry run only. No Genesys configuration was changed. Review the proposed plan and confirm the match rules and classification before execution.',
+        };
+      }
+
+      if (a.confirm_create !== true) {
+        throw new GenesysError(
+          'Explicit confirmation is required before creating a number plan.',
+          400
+        );
+      }
+
+      /*
+       * Re-read immediately before the write.
+       * Abort if the site's plans have changed.
+       */
+      const latestResponse =
+        await gc.get(endpoint);
+
+      const latestPlans =
+        Array.isArray(latestResponse)
+          ? latestResponse
+          : Array.isArray(latestResponse?.entities)
+            ? latestResponse.entities
+            : Array.isArray(latestResponse?.numberPlans)
+              ? latestResponse.numberPlans
+              : null;
+
+      if (!latestPlans) {
+        throw new GenesysError(
+          'Unable to verify the current number plans. Creation stopped.',
+          502
+        );
+      }
+
+      if (
+        JSON.stringify(latestPlans) !==
+        JSON.stringify(existingPlans)
+      ) {
+        throw new GenesysError(
+          'The site number plans changed during preparation. Run a new preview before creating the plan.',
+          409
+        );
+      }
+
+      /*
+       * PUT replaces the complete site number-plan list.
+       */
+      await gc.api(
+        'PUT',
+        endpoint,
+        {
+          body: updatedPlans,
+        }
+      );
+
+      /*
+       * Verify the new plan exists and that
+       * existing plan identities remain present.
+       */
+      const verifiedResponse =
+        await gc.get(endpoint);
+
+      const verifiedPlans =
+        Array.isArray(verifiedResponse)
+          ? verifiedResponse
+          : Array.isArray(verifiedResponse?.entities)
+            ? verifiedResponse.entities
+            : Array.isArray(verifiedResponse?.numberPlans)
+              ? verifiedResponse.numberPlans
+              : null;
+
+      if (!verifiedPlans) {
+        return {
+          created: 'unverified',
+          siteId,
+          name,
+          note:
+            'Genesys accepted the update, but the returned number-plan structure could not be verified. Inspect the site before retrying.',
+        };
+      }
+
+      const createdPlan =
+        verifiedPlans.find(
+          (plan) =>
+            String(plan.name || '')
+              .trim()
+              .toLowerCase() ===
+            name.toLowerCase()
+        );
+
+      const missingExistingPlans =
+        existingPlans.filter(
+          (original) =>
+            !verifiedPlans.some(
+              (saved) =>
+                original.id
+                  ? saved.id === original.id
+                  : saved.name === original.name
+            )
+        );
+
+      const verified =
+        Boolean(createdPlan) &&
+        missingExistingPlans.length === 0;
+
+      return {
+        created:
+          Boolean(createdPlan),
+        verified,
+        siteId,
+        siteName:
+          site.name || siteRef,
+        numberPlan:
+          createdPlan || null,
+        existingPlanCount:
+          existingPlans.length,
+        verifiedPlanCount:
+          verifiedPlans.length,
+        missingExistingPlans:
+          missingExistingPlans.map(
+            (plan) => ({
+              id: plan.id || null,
+              name: plan.name || null,
+            })
+          ),
+        note:
+          verified
+            ? 'Number plan created and existing plan identities verified.'
+            : 'The update completed, but verification found a discrepancy. Inspect the site before taking further action.',
+      };
+    },
+  },
     // ----- mock data actions -----
 
 {
@@ -9913,7 +10322,7 @@ export const WRITE_TOOLS = new Set([
 
 export const TOOL_GROUPS = [
   { name: 'Org & Connection', icon: '🔌', tools: ['about', 'check_connection', 'list_divisions', 'list_did_pools' ] },
-  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans', 'get_number_plan' ] },
+  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans', 'get_number_plan', 'create_number_plan' ] },
   { name: 'Mock Data Actions', icon: '🧪', tools: ['create_mock_data_action', 'replace_mock_responses' ] },
   { name: 'Quality Management', icon: '📊', tools: ['list_quality_evaluations', 'get_quality_evaluation', 'get_quality_evaluation_form', 'get_quality_question_scores', 'get_quality_conversation', 'create_quality_evaluation_form',] },
   { name: 'Customer Surveys', icon: '📝', tools: ['list_quality_surveys', 'find_quality_survey_responses', 'get_quality_survey', 'get_quality_survey_form', 'get_quality_survey_question_scores', 'create_customer_survey_form',] },
