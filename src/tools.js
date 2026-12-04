@@ -2023,6 +2023,192 @@ export const TOOLS = [
       };
     },
   },
+
+    // ----- Assign Telephone Number to User -----
+  {
+    name: 'assign_number_to_user',
+    description:
+      'Prepare and validate a Genesys Cloud DID assignment to a user. Checks the user, existing addresses, number format, and DID assignment status. Returns a proposed user PATCH payload. Preview only in this version; no changes are made.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        user: {
+          type: 'string',
+          description:
+            'Genesys Cloud user name, email, or ID.',
+        },
+        phone_number: {
+          type: 'string',
+          description:
+            'Telephone number in E.164 format.',
+        },
+        address_type: {
+          type: 'string',
+          enum: [
+            'WORK',
+            'WORK2',
+            'WORK3',
+            'WORK4'
+          ],
+          description:
+            'Optional address slot. If omitted, choose an unused work-phone slot.',
+        },
+        direct_routing: {
+          type: 'boolean',
+          description:
+            'Whether Direct Routing is requested. Defaults to false.',
+        },
+      },
+      required: [
+        'user',
+        'phone_number'
+      ],
+      additionalProperties: false,
+    },
+
+    handler: async (gc, a) => {
+      const userRef = String(
+        a.user || ''
+      ).trim();
+
+      const phoneNumber = String(
+        a.phone_number || ''
+      ).trim();
+
+      if (!userRef) {
+        throw new GenesysError(
+          'user is required.',
+          400
+        );
+      }
+
+      /*
+       * Basic E.164 validation.
+       */
+      if (
+        !/^\+[1-9]\d{1,14}$/.test(
+          phoneNumber
+        )
+      ) {
+        throw new GenesysError(
+          'phone_number must use E.164 format, such as +13125551234.',
+          400
+        );
+      }
+
+      /*
+       * Resolve and retrieve the user.
+       */
+      const resolved = await resolveOne(
+        gc,
+        'user',
+        '/api/v2/users',
+        userRef
+      );
+
+      const userId = pathId(
+        'user id',
+        resolved.id
+      );
+
+      const user = await gc.get(
+        `/api/v2/users/${userId}`
+      );
+
+      if (
+        !Number.isInteger(
+          user.version
+        )
+      ) {
+        throw new GenesysError(
+          'User version is unavailable. Assignment preparation stopped.',
+          502
+        );
+      }
+
+      if (!Array.isArray(user.addresses)) {
+        throw new GenesysError(
+          'User addresses are unavailable. Assignment preparation stopped.',
+          502
+        );
+      }
+
+      const existingAddresses =
+        user.addresses;
+
+      /*
+       * Prevent duplicate addresses on this user.
+       */
+      const alreadyAssigned =
+        existingAddresses.find(
+          (address) =>
+            String(
+              address.address || ''
+            ).replace(/[^\d+]/g, '') ===
+            phoneNumber
+        );
+
+      if (alreadyAssigned) {
+        return {
+          previewOnly: true,
+          assignmentNeeded: false,
+          userId,
+          phoneNumber,
+          existingAddress:
+            alreadyAssigned,
+          note:
+            'The user already has this telephone number configured. No changes were made.',
+        };
+      }
+
+      /*
+       * Check DID inventory.
+       */
+      const didResponse = await gc.listAll(
+        '/api/v2/telephony/providers/edges/dids'
+      );
+
+      if (didResponse.truncated === true) {
+        throw new GenesysError(
+          'DID inventory is incomplete. Cannot verify number availability.',
+          409
+        );
+      }
+
+      const dids =
+        Array.isArray(
+          didResponse.entities
+        )
+          ? didResponse.entities
+          : [];
+
+      const did = dids.find(
+        (record) =>
+          String(
+            record.phoneNumber ||
+            record.number ||
+            record.did ||
+            ''
+          ).replace(/[^\d+]/g, '') ===
+          phoneNumber
+      );
+
+      if (!did) {
+        return {
+          previewOnly: true,
+          assignmentReady: false,
+          userId,
+          phoneNumber,
+          reason:
+            'Number was not found in the retrieved DID inventory.',
+          note:
+            'No changes were made. Verify DID provisioning before assignment.',
+        };
+      }
+
+      /*
+       * Never assume an unknown assignment
+       * status means the
     // ----- mock data actions -----
 
 {
@@ -11461,7 +11647,7 @@ export const WRITE_TOOLS = new Set([
 
 export const TOOL_GROUPS = [
   { name: 'Org & Connection', icon: '🔌', tools: ['about', 'check_connection', 'list_divisions', 'list_did_pools' ] },
-  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans', 'get_number_plan', 'create_number_plan', 'update_number_plan', 'execute_number_plan_update', 'list_available_numbers', 'get_user_phone_numbers' ] },
+  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans', 'get_number_plan', 'create_number_plan', 'update_number_plan', 'execute_number_plan_update', 'list_available_numbers', 'get_user_phone_numbers', 'assign_number_to_user' ] },
   { name: 'Mock Data Actions', icon: '🧪', tools: ['create_mock_data_action', 'replace_mock_responses' ] },
   { name: 'Quality Management', icon: '📊', tools: ['list_quality_evaluations', 'get_quality_evaluation', 'get_quality_evaluation_form', 'get_quality_question_scores', 'get_quality_conversation', 'create_quality_evaluation_form',] },
   { name: 'Customer Surveys', icon: '📝', tools: ['list_quality_surveys', 'find_quality_survey_responses', 'get_quality_survey', 'get_quality_survey_form', 'get_quality_survey_question_scores', 'create_customer_survey_form',] },
