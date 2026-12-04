@@ -1238,7 +1238,419 @@ export const TOOLS = [
       };
     },
   },
-  
+
+    // ----- Execute Telephony Number Plan Update -----
+  {
+    name: 'execute_number_plan_update',
+    description:
+      'Apply an explicitly approved update to one existing Genesys Cloud telephony number plan. Requires the original plan snapshot from the update preview, preserves unrelated plans, checks for concurrent changes, and verifies the saved configuration. Dry-run by default. Emergency plan updates are blocked.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        site: {
+          type: 'string',
+          description: 'Telephony site name or ID.',
+        },
+        number_plan: {
+          type: 'string',
+          description: 'Existing number plan name or ID.',
+        },
+        original_plan: {
+          type: 'object',
+          description:
+            'Complete originalPlan object returned by update_number_plan. Used to detect changes since preview.',
+          additionalProperties: true,
+        },
+        changes: {
+          type: 'object',
+          description: 'Approved changes to apply.',
+          properties: {
+            name: { type: 'string' },
+            description: { type: 'string' },
+            classification: { type: 'string' },
+            match_type: { type: 'string' },
+            match: { type: 'string' },
+            normalized_format: { type: 'string' },
+            priority: { type: 'number' },
+            numbers: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  start: { type: 'string' },
+                  end: { type: 'string' },
+                },
+                required: ['start', 'end'],
+                additionalProperties: false,
+              },
+            },
+          },
+          additionalProperties: false,
+        },
+        dry_run: {
+          type: 'boolean',
+          description: 'Defaults to true.',
+        },
+        confirm_update: {
+          type: 'boolean',
+          description:
+            'Must be true to execute a live update.',
+        },
+      },
+      required: [
+        'site',
+        'number_plan',
+        'original_plan',
+        'changes',
+      ],
+      additionalProperties: false,
+    },
+
+    handler: async (gc, a) => {
+      const dryRun = a.dry_run !== false;
+
+      const siteRef = String(a.site || '').trim();
+      const planRef = String(a.number_plan || '').trim();
+
+      if (!siteRef || !planRef) {
+        throw new GenesysError(
+          'site and number_plan are required.',
+          400
+        );
+      }
+
+      if (
+        !a.original_plan ||
+        typeof a.original_plan !== 'object' ||
+        Array.isArray(a.original_plan)
+      ) {
+        throw new GenesysError(
+          'A complete original_plan snapshot is required.',
+          400
+        );
+      }
+
+      const changes = a.changes;
+
+      if (
+        !changes ||
+        typeof changes !== 'object' ||
+        Array.isArray(changes) ||
+        !Object.keys(changes).length
+      ) {
+        throw new GenesysError(
+          'Provide at least one approved change.',
+          400
+        );
+      }
+
+      const fields = {
+        name: 'name',
+        description: 'description',
+        classification: 'classification',
+        match_type: 'matchType',
+        match: 'match',
+        normalized_format: 'normalizedFormat',
+        priority: 'priority',
+        numbers: 'numbers',
+      };
+
+      for (const key of Object.keys(changes)) {
+        if (!Object.hasOwn(fields, key)) {
+          throw new GenesysError(
+            `Unsupported change field: ${key}`,
+            400
+          );
+        }
+      }
+
+      const site = await resolveOne(
+        gc,
+        'telephony site',
+        '/api/v2/telephony/providers/edges/sites',
+        siteRef
+      );
+
+      const siteId = pathId('site id', site.id);
+
+      const endpoint =
+        `/api/v2/telephony/providers/edges/sites/${siteId}/numberplans`;
+
+      function extractPlans(response) {
+        if (Array.isArray(response)) return response;
+
+        if (Array.isArray(response?.entities)) {
+          return response.entities;
+        }
+
+        if (Array.isArray(response?.numberPlans)) {
+          return response.numberPlans;
+        }
+
+        throw new GenesysError(
+          'Unexpected number-plan response structure. Update stopped.',
+          502
+        );
+      }
+
+      function stable(value) {
+        if (Array.isArray(value)) {
+          return value.map(stable);
+        }
+
+        if (value && typeof value === 'object') {
+          return Object.fromEntries(
+            Object.keys(value)
+              .sort()
+              .map((key) => [key, stable(value[key])])
+          );
+        }
+
+        return value;
+      }
+
+      function same(left, right) {
+        return JSON.stringify(stable(left)) ===
+          JSON.stringify(stable(right));
+      }
+
+      const currentPlans = extractPlans(
+        await gc.get(endpoint)
+      );
+
+      const matches = currentPlans.filter(
+        (plan) =>
+          String(plan.id || '').toLowerCase() ===
+            planRef.toLowerCase() ||
+          String(plan.name || '').trim().toLowerCase() ===
+            planRef.toLowerCase()
+      );
+
+      if (matches.length !== 1) {
+        throw new GenesysError(
+          'Expected exactly one matching number plan.',
+          matches.length ? 409 : 404
+        );
+      }
+
+      const currentPlan = matches[0];
+
+      if (!same(currentPlan, a.original_plan)) {
+        throw new GenesysError(
+          'The number plan changed since preview. Generate a new preview.',
+          409
+        );
+      }
+
+      const proposedPlan = {
+        ...currentPlan,
+      };
+
+      for (const [key, value] of Object.entries(changes)) {
+        const target = fields[key];
+
+        if (key === 'priority') {
+          if (!Number.isInteger(value) || value < 0) {
+            throw new GenesysError(
+              'priority must be a non-negative integer.',
+              400
+            );
+          }
+
+          proposedPlan.priority = value;
+
+        } else if (key === 'numbers') {
+          if (
+            !Array.isArray(value) ||
+            value.some(
+              (range) =>
+                !range ||
+                !String(range.start || '').trim() ||
+                !String(range.end || '').trim()
+            )
+          ) {
+            throw new GenesysError(
+              'Invalid number ranges.',
+              400
+            );
+          }
+
+          proposedPlan.numbers = value.map(
+            (range) => ({
+              start: String(range.start).trim(),
+              end: String(range.end).trim(),
+            })
+          );
+
+        } else {
+          if (
+            typeof value !== 'string' ||
+            !value.trim()
+          ) {
+            throw new GenesysError(
+              `${key} must be a non-empty string.`,
+              400
+            );
+          }
+
+          proposedPlan[target] = value.trim();
+        }
+      }
+
+      /*
+       * Do not modify emergency dialing plans.
+       */
+      const emergencyPattern = /emerg|911|999|112|000/i;
+
+      if (
+        emergencyPattern.test(
+          String(currentPlan.name || '')
+        ) ||
+        emergencyPattern.test(
+          String(currentPlan.classification || '')
+        ) ||
+        emergencyPattern.test(
+          String(proposedPlan.classification || '')
+        )
+      ) {
+        throw new GenesysError(
+          'Emergency-related number plans require manual administration.',
+          403
+        );
+      }
+
+      const duplicate = currentPlans.some(
+        (plan) =>
+          plan !== currentPlan &&
+          String(plan.name || '').trim().toLowerCase() ===
+            String(proposedPlan.name || '').trim().toLowerCase()
+      );
+
+      if (duplicate) {
+        throw new GenesysError(
+          'Another number plan already has the proposed name.',
+          409
+        );
+      }
+
+      if (
+        ['numberList', 'e164NumberList'].includes(
+          proposedPlan.matchType
+        ) &&
+        (
+          !Array.isArray(proposedPlan.numbers) ||
+          !proposedPlan.numbers.length
+        )
+      ) {
+        throw new GenesysError(
+          'Number-list matching requires number ranges.',
+          400
+        );
+      }
+
+      const proposedPlans = currentPlans.map(
+        (plan) =>
+          plan === currentPlan ? proposedPlan : plan
+      );
+
+      if (dryRun) {
+        return {
+          previewOnly: true,
+          updated: false,
+          siteId,
+          planId: currentPlan.id || null,
+          originalPlan: currentPlan,
+          proposedPlan,
+          preservedPlanCount: currentPlans.length - 1,
+          note:
+            'Dry run only. No telephony configuration changed.',
+        };
+      }
+
+      if (a.confirm_update !== true) {
+        throw new GenesysError(
+          'Explicit confirmation is required.',
+          400
+        );
+      }
+
+      /*
+       * Re-read immediately before PUT.
+       */
+      const latestPlans = extractPlans(
+        await gc.get(endpoint)
+      );
+
+      if (!same(latestPlans, currentPlans)) {
+        throw new GenesysError(
+          'Site number plans changed before execution. Update stopped.',
+          409
+        );
+      }
+
+      /*
+       * Preserve all existing plans and their order.
+       * The PUT replaces the complete list.
+       */
+      await gc.api(
+        'PUT',
+        endpoint,
+        {
+          body: proposedPlans,
+        }
+      );
+
+      const savedPlans = extractPlans(
+        await gc.get(endpoint)
+      );
+
+      const savedPlan = savedPlans.find(
+        (plan) =>
+          currentPlan.id
+            ? plan.id === currentPlan.id
+            : plan.name === proposedPlan.name
+      );
+
+      const savedFieldsMatch =
+        Boolean(savedPlan) &&
+        Object.keys(changes).every(
+          (key) =>
+            same(
+              savedPlan[fields[key]],
+              proposedPlan[fields[key]]
+            )
+        );
+
+      const unrelatedPreserved =
+        currentPlans
+          .filter((plan) => plan !== currentPlan)
+          .every((original) =>
+            savedPlans.some((saved) =>
+              original.id
+                ? saved.id === original.id
+                : saved.name === original.name
+            )
+          );
+
+      const verified =
+        savedFieldsMatch &&
+        unrelatedPreserved &&
+        savedPlans.length === currentPlans.length;
+
+      return {
+        updateSubmitted: true,
+        verified,
+        siteId,
+        numberPlan: savedPlan || null,
+        originalPlanCount: currentPlans.length,
+        savedPlanCount: savedPlans.length,
+        unrelatedPlansPreserved: unrelatedPreserved,
+        note: verified
+          ? 'Number plan update verified.'
+          : 'Update submitted, but verification found a discrepancy. Inspect the site before retrying.',
+      };
+    },
+  },
     // ----- mock data actions -----
 
 {
@@ -10677,7 +11089,7 @@ export const WRITE_TOOLS = new Set([
 
 export const TOOL_GROUPS = [
   { name: 'Org & Connection', icon: '🔌', tools: ['about', 'check_connection', 'list_divisions', 'list_did_pools' ] },
-  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans', 'get_number_plan', 'create_number_plan', 'update_number_plan' ] },
+  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans', 'get_number_plan', 'create_number_plan', 'update_number_plan', 'execute_number_plan_update' ] },
   { name: 'Mock Data Actions', icon: '🧪', tools: ['create_mock_data_action', 'replace_mock_responses' ] },
   { name: 'Quality Management', icon: '📊', tools: ['list_quality_evaluations', 'get_quality_evaluation', 'get_quality_evaluation_form', 'get_quality_question_scores', 'get_quality_conversation', 'create_quality_evaluation_form',] },
   { name: 'Customer Surveys', icon: '📝', tools: ['list_quality_surveys', 'find_quality_survey_responses', 'get_quality_survey', 'get_quality_survey_form', 'get_quality_survey_question_scores', 'create_customer_survey_form',] },
