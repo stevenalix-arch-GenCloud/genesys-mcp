@@ -322,7 +322,159 @@ export const TOOLS = [
       };
     },
   },
-  
+
+    // ----- Get Telephony Number Plan -----
+  {
+    name: 'get_number_plan',
+    description:
+      'Retrieve the complete configuration of a specific Genesys Cloud telephony number plan within a site. Includes matching rules, normalization, classification, priority, digit lengths, and number ranges. Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        site: {
+          type: 'string',
+          description:
+            'Genesys Cloud telephony site name or ID.',
+        },
+        number_plan: {
+          type: 'string',
+          description:
+            'Number plan name or ID.',
+        },
+      },
+      required: [
+        'site',
+        'number_plan',
+      ],
+      additionalProperties: false,
+    },
+
+    handler: async (gc, a) => {
+      const siteRef = String(
+        a.site || ''
+      ).trim();
+
+      const planRef = String(
+        a.number_plan || ''
+      ).trim();
+
+      if (!siteRef || !planRef) {
+        throw new GenesysError(
+          'Both site and number_plan are required.',
+          400
+        );
+      }
+
+      const site = await resolveOne(
+        gc,
+        'telephony site',
+        '/api/v2/telephony/providers/edges/sites',
+        siteRef
+      );
+
+      const siteId = pathId(
+        'site id',
+        site.id
+      );
+
+      const response = await gc.get(
+        `/api/v2/telephony/providers/edges/sites/${siteId}/numberplans`
+      );
+
+      const plans = Array.isArray(response)
+        ? response
+        : Array.isArray(response.entities)
+          ? response.entities
+          : Array.isArray(response.numberPlans)
+            ? response.numberPlans
+            : null;
+
+      if (!plans) {
+        throw new GenesysError(
+          'Unexpected number-plan API response structure.',
+          502
+        );
+      }
+
+      const matches = plans.filter(
+        (plan) =>
+          String(plan.id || '')
+            .toLowerCase() ===
+            planRef.toLowerCase() ||
+          String(plan.name || '')
+            .trim()
+            .toLowerCase() ===
+            planRef.toLowerCase()
+      );
+
+      if (!matches.length) {
+        throw new GenesysError(
+          `Number plan "${planRef}" was not found in site "${site.name || siteRef}".`,
+          404
+        );
+      }
+
+      if (matches.length > 1) {
+        throw new GenesysError(
+          `Multiple number plans matched "${planRef}". Use a unique number plan ID.`,
+          409
+        );
+      }
+
+      const plan = matches[0];
+
+      return {
+        found: true,
+        readOnly: true,
+
+        site: {
+          id: siteId,
+          name: site.name || siteRef,
+        },
+
+        numberPlan: {
+          id: plan.id || null,
+          name: plan.name || null,
+          description: plan.description || null,
+
+          classification:
+            plan.classification || null,
+
+          matchType:
+            plan.matchType || null,
+
+          match:
+            plan.match || null,
+
+          normalizedFormat:
+            plan.normalizedFormat || null,
+
+          priority:
+            plan.priority ?? null,
+
+          digitLength:
+            plan.digitLength ?? null,
+
+          numbers:
+            plan.numbers || [],
+
+          version:
+            plan.version ?? null,
+
+          state:
+            plan.state || null,
+
+          division:
+            plan.division || null,
+        },
+
+        rawConfiguration: plan,
+
+        note:
+          'This is the existing number plan configuration. No changes were made.',
+      };
+    },
+  },
     // ----- mock data actions -----
 
 {
@@ -9761,7 +9913,7 @@ export const WRITE_TOOLS = new Set([
 
 export const TOOL_GROUPS = [
   { name: 'Org & Connection', icon: '🔌', tools: ['about', 'check_connection', 'list_divisions', 'list_did_pools' ] },
-  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans'] },
+  { name: 'Telephone Number Management', icon: '☎️', tools: ['list_number_plans', 'get_number_plan' ] },
   { name: 'Mock Data Actions', icon: '🧪', tools: ['create_mock_data_action', 'replace_mock_responses' ] },
   { name: 'Quality Management', icon: '📊', tools: ['list_quality_evaluations', 'get_quality_evaluation', 'get_quality_evaluation_form', 'get_quality_question_scores', 'get_quality_conversation', 'create_quality_evaluation_form',] },
   { name: 'Customer Surveys', icon: '📝', tools: ['list_quality_surveys', 'find_quality_survey_responses', 'get_quality_survey', 'get_quality_survey_form', 'get_quality_survey_question_scores', 'create_customer_survey_form',] },
